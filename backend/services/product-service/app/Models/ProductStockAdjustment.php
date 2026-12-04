@@ -19,6 +19,8 @@ class ProductStockAdjustment extends Model
         'id',
         'product_id',
         'variant_id',
+        'batch_id',
+        'batch_code',
         'actor_user_id',
         'actor_org_id',
         'before_qty',

@@ -525,11 +525,11 @@ export default function MerchantProfilePage() {
         <div className="flex items-center gap-1 overflow-x-auto p-2 border-b border-slate-100 bg-slate-50/50">
           {[
             { id: "store", label: "Informasi Toko", icon: Storefront },
-            { id: "contact", label: "Kontak & PIC", icon: Phone },
+            { id: "contact", label: "Kontak & Penanggung Jawab", icon: Phone },
             { id: "address", label: "Alamat Toko & Gudang", icon: MapPin },
             { id: "documents", label: "Dokumen Toko Terverifikasi", icon: FileText },
             { id: "operations", label: "Jam Operasional", icon: Clock },
-            { id: "settlement", label: "Rekening Settlement", icon: Bank },
+            { id: "settlement", label: "Rekening Pencairan", icon: Bank },
           ].map((tab) => {
             const Icon = tab.icon;
             return (

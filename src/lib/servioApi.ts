@@ -1025,6 +1025,7 @@ function isProductRoute(path: string): boolean {
   return (
     p.startsWith("/products") ||
     p.startsWith("/merchant/products") ||
+    p.startsWith("/merchant/stocks") ||
     p.startsWith("/merchants") ||
     p.startsWith("/product-media") ||
     p.startsWith("/governance/products") ||
@@ -1037,6 +1038,7 @@ function isServiceRoute(path: string): boolean {
   return (
     p.startsWith("/services") ||
     p.startsWith("/provider/services") ||
+    p.startsWith("/provider/service-definitions") ||
     p.startsWith("/provider/service-definition-requests") ||
     p.startsWith("/provider/worker-capabilities") ||
     p.startsWith("/providers") ||
@@ -4232,12 +4234,23 @@ export const opsApi = {
 
 export interface ApiWorker {
   id: string;
+  workerId?: string;
+  membership_id?: string;
+  userId?: string;
+  user_id?: string;
   fullName: string;
   name: string;
+  display_name?: string;
   email: string;
   phone: string;
+  avatar?: string | null;
+  avatarUrl?: string | null;
   role: string;
   status: string;
+  active?: boolean;
+  is_suspended?: boolean;
+  suspended_until?: string | null;
+  suspension_reason?: string | null;
   employeeId?: string;
   workerCode?: string;
   providerId?: string;
@@ -4358,6 +4371,25 @@ export const providerApi = {
   async deactivateWorker(id: string) {
     return apiFetch<{ message: string; data?: any }>(`/provider/workers/${id}/deactivate`, {
       method: "POST",
+    });
+  },
+
+  // Suspend technician temporarily with reason and duration (W09)
+  async suspendWorker(
+    id: string,
+    payload: { duration_days?: number; suspended_until?: string; reason: string }
+  ) {
+    return apiFetch<ApiWorker>(`/provider/workers/${id}/suspend`, {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+  },
+
+  // Reactivate suspended technician early (W10)
+  async reactivateWorker(id: string, payload?: { reason?: string }) {
+    return apiFetch<ApiWorker>(`/provider/workers/${id}/reactivate`, {
+      method: "POST",
+      body: JSON.stringify(payload || {}),
     });
   },
 };
@@ -4964,11 +4996,50 @@ export const publicCatalogApi = {
   },
 };
 
+export function sanitizeServiceDisplayName(name: string): string {
+  return name.trim().replace(/\s+/g, " ");
+}
+
+export function normalizeServiceName(name: string): string {
+  return sanitizeServiceDisplayName(name).toLowerCase();
+}
+
 export const serviceDefinitionApi = {
   // GET /api/v1/service-definitions
   async list(params?: Record<string, string>) {
     const qs = params ? "?" + new URLSearchParams(params).toString() : "";
     return apiFetch<any[]>(`/service-definitions${qs}`);
+  },
+
+  // GET /api/v1/service-definitions/check-availability
+  async checkAvailability(name: string, excludeId?: string) {
+    const params = new URLSearchParams({ name });
+    if (excludeId) params.set("exclude_id", excludeId);
+    return apiFetch<{
+      available: boolean;
+      normalized_name: string;
+      conflict: {
+        id: string;
+        name: string;
+        normalized_name: string;
+        category_id: string;
+        subcategory_id: string;
+        status: string;
+      } | null;
+    }>(`/service-definitions/check-availability?${params.toString()}`);
+  },
+
+  // POST /api/v1/provider/service-definitions (immediately ACTIVE global Master)
+  async providerCreate(data: {
+    name: string;
+    category_id: string;
+    subcategory_id: string;
+    description?: string;
+  }) {
+    return apiFetch<any>("/provider/service-definitions", {
+      method: "POST",
+      body: JSON.stringify(data),
+    });
   },
 
   // GET /api/v1/admin/service-definitions
@@ -7552,6 +7623,7 @@ export function mapBackendProductToApi(item: any): ApiProduct {
         name: v.display_name || (v.attributes ? Object.values(v.attributes).join(" / ") : v.name || "Varian"),
         price: v.price_idr ?? v.price ?? minPrice,
         stock: v.stock_qty ?? v.stock ?? 0,
+        soldQty: Number(v.sold_qty ?? v.soldQty ?? 0),
         status: v.status || "ACTIVE",
         lockVersion: v.lock_version ?? 1,
         attributes: v.attributes || {},
@@ -7569,6 +7641,7 @@ export function mapBackendProductToApi(item: any): ApiProduct {
     : undefined;
 
   const totalStock = item.total_stock ?? (variants ? variants.reduce((s: number, v: any) => s + (v.stock || 0), 0) : (item.stock || 0));
+  const totalSold = Number(item.total_sold ?? item.totalSold ?? (variants ? variants.reduce((s: number, v: any) => s + (v.soldQty || 0), 0) : 0));
 
   const priceRangeFormatted =
     minPrice === maxPrice
@@ -7595,6 +7668,7 @@ export function mapBackendProductToApi(item: any): ApiProduct {
     priceDisplay: priceRangeFormatted,
     priceRangeFormatted,
     totalStock,
+    totalSold,
     variantCount: item.variant_count ?? (variants ? variants.length : 0),
     variants,
     lockVersion: item.lock_version ?? 1,
@@ -7964,6 +8038,111 @@ export const productsApi = {
 
   async delete(id: string, lockVersion: number = 1, reason?: string) {
     return this.archive(id, lockVersion, reason);
+  },
+};
+
+export interface MerchantStockSummaryRow {
+  variant_id: string;
+  product_id: string;
+  product_name: string;
+  brand_name?: string | null;
+  category_id?: string | null;
+  subcategory_id?: string | null;
+  product_status: string;
+  variant_name: string;
+  price_idr: number;
+  available_qty: number;
+  total_initial_qty: number;
+  sold_qty: number;
+  adjusted_out_qty: number;
+  batch_count: number;
+  active_batch_count: number;
+  oldest_active_received_at?: string | null;
+  stock_state: "AVAILABLE" | "LOW" | "OUT_OF_STOCK";
+}
+
+export interface MerchantStockBatchRow {
+  id: string;
+  batch_code: string;
+  received_at: string;
+  product_id: string;
+  product_name: string;
+  brand_name?: string | null;
+  variant_id: string;
+  variant_name: string;
+  price_idr: number;
+  supplier_name?: string | null;
+  unit_cost_idr?: number | null;
+  initial_qty: number;
+  sold_qty: number;
+  adjusted_out_qty: number;
+  remaining_qty: number;
+  status: "AVAILABLE" | "LOW" | "DEPLETED";
+  note?: string | null;
+  created_at?: string;
+}
+
+export interface MerchantStockMovementRow {
+  id: string;
+  occurred_at: string;
+  product_id: string;
+  product_name: string;
+  variant_id: string;
+  variant_name: string;
+  batch_id?: string | null;
+  batch_code: string;
+  reason_code: string;
+  before_qty: number;
+  delta_qty: number;
+  after_qty: number;
+  operation_id?: string | null;
+  note?: string | null;
+}
+
+export const merchantStockApi = {
+  async summary(params?: { search?: string; stock_status?: string }) {
+    const qs = params ? "?" + new URLSearchParams(params as Record<string, string>).toString() : "";
+    return apiFetch<MerchantStockSummaryRow[]>(`/merchant/stocks/summary${qs}`);
+  },
+
+  async batches(params?: { variant_id?: string; product_id?: string; status?: string; search?: string }) {
+    const qs = params ? "?" + new URLSearchParams(params as Record<string, string>).toString() : "";
+    return apiFetch<MerchantStockBatchRow[]>(`/merchant/stocks/batches${qs}`);
+  },
+
+  async createBatch(data: {
+    variant_id: string;
+    batch_code?: string;
+    qty: number;
+    received_at?: string;
+    supplier_name?: string;
+    unit_cost_idr?: number;
+    note?: string;
+  }) {
+    return apiFetch<MerchantStockBatchRow>("/merchant/stocks/batches", {
+      method: "POST",
+      body: JSON.stringify(data),
+    });
+  },
+
+  async adjustBatch(
+    batchId: string,
+    data: {
+      type: "DECREASE" | "INCREASE";
+      qty: number;
+      reason_code: "DAMAGED" | "EXPIRED" | "STOCK_OPNAME_LOSS" | "STOCK_OPNAME_GAIN" | "SUPPLIER_RETURN";
+      note?: string;
+    }
+  ) {
+    return apiFetch<MerchantStockBatchRow>(`/merchant/stocks/batches/${batchId}/adjust`, {
+      method: "POST",
+      body: JSON.stringify(data),
+    });
+  },
+
+  async movements(params?: { batch_id?: string; variant_id?: string; reason_code?: string; search?: string }) {
+    const qs = params ? "?" + new URLSearchParams(params as Record<string, string>).toString() : "";
+    return apiFetch<MerchantStockMovementRow[]>(`/merchant/stocks/movements${qs}`);
   },
 };
 

@@ -35,6 +35,7 @@ Route::prefix('v1/order-jasa')->group(function () {
     Route::prefix('provider')->middleware(['order_jasa.auth', 'order_jasa.role:PROVIDER,SERVICE_PROVIDER,ADMIN_OPERATIONS,ADMIN'])->group(function () {
         Route::get('/orders', [ProviderOrderController::class, 'index']);
         Route::get('/technician-recap', [ProviderOrderController::class, 'technicianRecap']);
+        Route::get('/service-analytics', [ProviderOrderController::class, 'serviceAnalytics']);
         Route::get('/orders/{id}', [ProviderOrderController::class, 'show']);
         Route::post('/orders/{id}/accept', [ProviderOrderController::class, 'accept'])->middleware('order_jasa.idempotency');
         Route::post('/orders/{id}/reject', [ProviderOrderController::class, 'reject'])->middleware('order_jasa.idempotency');

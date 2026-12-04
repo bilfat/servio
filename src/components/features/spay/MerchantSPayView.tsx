@@ -26,6 +26,7 @@ import {
   CreditCard,
 } from "@phosphor-icons/react";
 import { formatRupiah, formatDateTimeIndo } from "@/features/order-barang/helpers";
+import { DataTable, DataTableColumn } from "@/components/ui/DataTable";
 import { Toast } from "@/components/feedback/Toast";
 import {
   financeServiceApi,
@@ -490,76 +491,80 @@ export function MerchantSPayView() {
                 </div>
               </div>
 
-              {heldFunds.length === 0 ? (
-                <div className="py-8 text-center space-y-2">
-                  <Hourglass size={32} className="mx-auto text-slate-300" />
-                  <p className="text-xs font-bold text-slate-700">
-                    Tidak ada dana penjualan yang sedang ditahan
-                  </p>
-                  <p className="text-[11px] text-slate-400 max-w-sm mx-auto">
-                    Saat pesanan barang diselesaikan oleh pelanggan atau otomatis oleh sistem 72 jam setelah penerimaan valid, dana akan tercatat di sini selama 120 jam.
-                  </p>
-                </div>
-              ) : (
-                <div className="overflow-x-auto border border-slate-200 rounded-xl">
-                  <table className="w-full text-xs text-left">
-                    <thead className="bg-slate-50 border-b border-slate-200 text-slate-600 font-bold uppercase text-[10px] tracking-wider">
-                      <tr>
-                        <th className="py-2.5 px-3">ID Pesanan Toko</th>
-                        <th className="py-2.5 px-3">Waktu Selesai</th>
-                        <th className="py-2.5 px-3">Estimasi Pelepasan (120 Jam)</th>
-                        <th className="py-2.5 px-3 text-right">Nilai Barang</th>
-                        <th className="py-2.5 px-3 text-right">Potongan Komisi</th>
-                        <th className="py-2.5 px-3 text-right">Hak Bersih Toko</th>
-                        <th className="py-2.5 px-3 text-center">Status</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-slate-100">
-                      {heldFunds.map((hf) => {
-                        const isHeld = hf.status === "HELD";
-                        const orderId = hf.merchant_order_id || hf.allocation?.merchant_order_id || hf.id || "";
-                        const completedAt = hf.order_completed_at || (hf as any).completed_at || hf.created_at;
-                        const grossSubtotal = hf.allocation?.merchant_gross_subtotal_idr ?? (hf.allocation as any)?.product_subtotal_idr ?? (hf as any).gross_held_idr ?? hf.merchant_entitlement_idr ?? 0;
-                        const commissionFee = hf.allocation?.merchant_commission_fee_idr ?? (hf.allocation as any)?.merchant_commission_idr ?? 0;
-
-                        return (
-                          <tr key={hf.id} className="hover:bg-slate-50/50">
-                            <td className="py-2 px-3 font-mono font-bold text-slate-900">
-                              #{orderId ? orderId.slice(0, 12) : (hf.id ? hf.id.slice(0, 12) : "-")}
-                            </td>
-                            <td className="py-2 px-3 text-slate-600">
-                              {completedAt ? formatDateTimeIndo(completedAt) : "-"}
-                            </td>
-                            <td className="py-2 px-3 text-slate-600 font-mono">
-                              {hf.eligible_release_at ? formatDateTimeIndo(hf.eligible_release_at) : "-"}
-                            </td>
-                            <td className="py-2 px-3 text-right font-mono text-slate-700">
-                              {formatRupiah(grossSubtotal)}
-                            </td>
-                            <td className="py-2 px-3 text-right font-mono text-rose-600">
-                              -{formatRupiah(commissionFee)}
-                            </td>
-                            <td className="py-2 px-3 text-right font-mono font-bold text-emerald-700">
-                              {formatRupiah(hf.merchant_entitlement_idr || 0)}
-                            </td>
-                            <td className="py-2 px-3 text-center">
-                              <span
-                                className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
-                                  isHeld
-                                    ? "bg-amber-100 text-amber-800 border border-amber-200"
-                                    : "bg-emerald-100 text-emerald-800 border border-emerald-200"
-                                }`}
-                              >
-                                {isHeld ? "DITAHAN (120H)" : "DILEPASKAN"}
-                              </span>
-                            </td>
-                          </tr>
-                        );
-                      })}
-                    </tbody>
-                  </table>
-                </div>
-              )}
+              <DataTable<HeldFundEntity>
+                data={heldFunds}
+                rowKey={(hf) => hf.id}
+                emptyTitle="Belum Ada Dana Tertahan"
+                emptyDescription="Semua dana pesanan sudah dilepaskan atau belum ada transaksi masuk."
+                columns={[
+                  {
+                    key: "order",
+                    header: "ID Pesanan Toko",
+                    render: (hf) => {
+                      const orderId = hf.merchant_order_id || hf.allocation?.merchant_order_id || hf.id || "";
+                      return (
+                        <span className="font-mono font-bold text-slate-900 text-xs">
+                          #{orderId ? orderId.slice(0, 12) : "-"}
+                        </span>
+                      );
+                    },
+                  },
+                  {
+                    key: "completed",
+                    header: "Waktu Selesai",
+                    render: (hf) => {
+                      const completedAt = hf.order_completed_at || (hf as any).completed_at || hf.created_at;
+                      return <span className="text-xs text-slate-600">{completedAt ? formatDateTimeIndo(completedAt) : "-"}</span>;
+                    },
+                  },
+                  {
+                    key: "release",
+                    header: "Estimasi Pelepasan",
+                    render: (hf) => (
+                      <span className="text-xs text-slate-600 font-mono">
+                        {hf.eligible_release_at ? formatDateTimeIndo(hf.eligible_release_at) : "-"}
+                      </span>
+                    ),
+                  },
+                  {
+                    key: "gross",
+                    header: "Nilai Barang",
+                    align: "right",
+                    render: (hf) => {
+                      const gross = hf.allocation?.merchant_gross_subtotal_idr ?? (hf.allocation as any)?.product_subtotal_idr ?? (hf as any).gross_held_idr ?? hf.merchant_entitlement_idr ?? 0;
+                      return <span className="font-mono text-xs text-slate-700">{formatRupiah(gross)}</span>;
+                    },
+                  },
+                  {
+                    key: "fee",
+                    header: "Biaya Platform",
+                    align: "right",
+                    render: (hf) => {
+                      const commission = hf.allocation?.merchant_commission_fee_idr ?? (hf.allocation as any)?.merchant_commission_idr ?? 0;
+                      return <span className="font-mono text-xs text-rose-600">-{formatRupiah(commission)}</span>;
+                    },
+                  },
+                  {
+                    key: "net",
+                    header: "Hak Bersih Toko",
+                    align: "right",
+                    render: (hf) => <span className="font-mono font-bold text-xs text-emerald-700">{formatRupiah(hf.merchant_entitlement_idr || 0)}</span>,
+                  },
+                  {
+                    key: "status",
+                    header: "Status",
+                    align: "center",
+                    render: (hf) => {
+                      const isHeld = hf.status === "HELD";
+                      return (
+                        <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold border ${isHeld ? "bg-amber-50 text-amber-800 border-amber-200" : "bg-emerald-50 text-emerald-800 border-emerald-200"}`}>
+                          {isHeld ? "Ditahan (120 Jam)" : "Dilepaskan"}
+                        </span>
+                      );
+                    },
+                  },
+                ] as DataTableColumn<HeldFundEntity>[]}
+              />
             </div>
           )}
 
@@ -572,62 +577,50 @@ export function MerchantSPayView() {
                 </h3>
               </div>
 
-              {movements.length === 0 ? (
-                <div className="py-8 text-center space-y-1">
-                  <Receipt size={32} className="mx-auto text-slate-300" />
-                  <p className="text-xs font-bold text-slate-700">Belum ada mutasi keuangan</p>
-                  <p className="text-[11px] text-slate-400">
-                    Aktivitas penyelesaian dana penjualan dan penarikan akan dicatat di sini secara transparan.
-                  </p>
-                </div>
-              ) : (
-                <div className="space-y-2">
-                  {movements.map((mov) => {
-                    const isCredit = mov.direction === "IN";
-                    return (
-                      <div
-                        key={mov.id}
-                        className="p-3 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 transition flex items-center justify-between gap-3 text-xs"
-                      >
-                        <div className="flex items-center gap-3">
-                          <div
-                            className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${
-                              isCredit
-                                ? "bg-emerald-50 text-emerald-600 border border-emerald-200"
-                                : "bg-rose-50 text-rose-600 border border-rose-200"
-                            }`}
-                          >
-                            {isCredit ? (
-                              <ArrowDownLeft size={16} weight="bold" />
-                            ) : (
-                              <ArrowUpRight size={16} weight="bold" />
-                            )}
-                          </div>
-                          <div>
-                            <p className="font-bold text-slate-900">{mov.description || mov.movement_type}</p>
-                            <p className="text-[10px] text-slate-400 font-mono">
-                              Ref: {mov.reference_id || (mov.id ? mov.id.slice(0, 14) : "-")} • {formatDateTimeIndo(mov.created_at)}
-                            </p>
-                          </div>
-                        </div>
-
-                        <div className="text-right">
-                          <span
-                            className={`font-mono font-extrabold ${
-                              isCredit ? "text-emerald-600" : "text-rose-600"
-                            }`}
-                          >
-                            {isCredit ? "+" : "-"} {formatRupiah(mov.amount_idr)}
-                          </span>
-                          <p className="text-[10px] text-slate-400 font-mono">
-                            Saldo: {formatRupiah(mov.balance_after_idr)}
-                          </p>
-                        </div>
+              <DataTable<SPayMovementEntity>
+                data={movements}
+                rowKey={(mov) => mov.id}
+                emptyTitle="Belum Ada Mutasi Keuangan"
+                emptyDescription="Aktivitas penyelesaian dana penjualan dan penarikan akan dicatat di sini."
+                columns={[
+                  {
+                    key: "desc",
+                    header: "Keterangan Mutasi",
+                    render: (mov) => (
+                      <div>
+                        <p className="font-bold text-xs text-slate-900">{mov.description || mov.movement_type}</p>
+                        <p className="text-[10px] text-slate-500 font-mono">
+                          Ref: {mov.reference_id || (mov.id ? mov.id.slice(0, 14) : "-")}
+                        </p>
                       </div>
-                    );
-                  })}
-                </div>
-              )}
+                    ),
+                  },
+                  {
+                    key: "time",
+                    header: "Waktu",
+                    render: (mov) => <span className="text-xs text-slate-600">{formatDateTimeIndo(mov.created_at)}</span>,
+                  },
+                  {
+                    key: "amount",
+                    header: "Nominal",
+                    align: "right",
+                    render: (mov) => {
+                      const isCredit = mov.direction === "IN";
+                      return (
+                        <span className={`font-mono font-bold text-xs ${isCredit ? "text-emerald-700" : "text-rose-700"}`}>
+                          {isCredit ? "+" : "-"} {formatRupiah(mov.amount_idr)}
+                        </span>
+                      );
+                    },
+                  },
+                  {
+                    key: "balance",
+                    header: "Saldo Akhir",
+                    align: "right",
+                    render: (mov) => <span className="font-mono text-xs text-slate-700">{formatRupiah(mov.balance_after_idr)}</span>,
+                  },
+                ] as DataTableColumn<SPayMovementEntity>[]}
+              />
             </div>
           )}
 
@@ -710,58 +703,68 @@ export function MerchantSPayView() {
                 </h3>
               </div>
 
-              {withdrawals.length === 0 ? (
-                <div className="py-8 text-center space-y-1">
-                  <CreditCard size={32} className="mx-auto text-slate-300" />
-                  <p className="text-xs font-bold text-slate-700">Belum ada pengajuan pencairan saldo</p>
-                  <p className="text-[11px] text-slate-400">
-                    Pengajuan pencairan yang dibuat akan terlacak status transfer banknya di sini.
-                  </p>
-                </div>
-              ) : (
-                <div className="space-y-2">
-                  {withdrawals.map((w, idx) => (
-                    <div
-                      key={w.withdrawal_id || w.id || idx}
-                      className="p-3.5 rounded-xl border border-slate-200 bg-white flex items-center justify-between gap-3 text-xs"
-                    >
-                      <div>
-                        <div className="flex items-center gap-2">
-                          <span className="font-mono font-bold text-slate-900">
-                            #{w.withdrawal_id ? w.withdrawal_id.slice(0, 14) : (w.id ? w.id.slice(0, 12) : "WTD")}
-                          </span>
-                          <span
-                            className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
-                              w.status === "SUCCEEDED"
-                                ? "bg-emerald-100 text-emerald-800"
-                                : w.status === "FAILED" || w.status === "REJECTED"
-                                ? "bg-rose-100 text-rose-800"
-                                : "bg-amber-100 text-amber-800"
-                            }`}
-                          >
-                            {w.status}
-                          </span>
-                        </div>
-                        <p className="text-[11px] text-slate-500 mt-0.5">
-                          Diajukan: {formatDateTimeIndo(w.created_at || new Date().toISOString())}
-                        </p>
-                      </div>
-
-                      <div className="text-right">
-                        <span className="font-mono font-extrabold text-slate-900">
-                          {formatRupiah(w.requested_amount_idr)}
-                        </span>
-                        <p className="text-[10px] text-slate-400">
-                          Biaya: {formatRupiah(w.transfer_fee_idr)} • Bersih:{" "}
-                          <span className="text-emerald-700 font-bold font-mono">
-                            {formatRupiah(w.net_to_bank_idr ?? (w.requested_amount_idr - w.transfer_fee_idr))}
-                          </span>
-                        </p>
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              )}
+              <DataTable<WithdrawalRequestEntity>
+                data={withdrawals}
+                rowKey={(w, idx) => w.withdrawal_id || w.id || String(idx)}
+                emptyTitle="Belum Ada Pengajuan Penarikan Saldo"
+                emptyDescription="Pengajuan penarikan dana yang Anda buat akan tampil di sini."
+                columns={[
+                  {
+                    key: "id",
+                    header: "Nomor Penarikan",
+                    render: (w) => (
+                      <span className="font-mono font-bold text-xs text-slate-900">
+                        #{w.withdrawal_id ? w.withdrawal_id.slice(0, 14) : w.id ? w.id.slice(0, 12) : "WTD"}
+                      </span>
+                    ),
+                  },
+                  {
+                    key: "date",
+                    header: "Tanggal Pengajuan",
+                    render: (w) => <span className="text-xs text-slate-600">{formatDateTimeIndo(w.created_at || new Date().toISOString())}</span>,
+                  },
+                  {
+                    key: "gross",
+                    header: "Nominal Penarikan",
+                    align: "right",
+                    render: (w) => <span className="font-mono font-bold text-xs text-slate-900">{formatRupiah(w.requested_amount_idr)}</span>,
+                  },
+                  {
+                    key: "fee",
+                    header: "Biaya Transfer",
+                    align: "right",
+                    render: (w) => <span className="font-mono text-xs text-slate-500">{formatRupiah(w.transfer_fee_idr)}</span>,
+                  },
+                  {
+                    key: "net",
+                    header: "Diterima Bersih",
+                    align: "right",
+                    render: (w) => (
+                      <span className="font-mono font-bold text-xs text-emerald-700">
+                        {formatRupiah(w.net_to_bank_idr ?? w.requested_amount_idr - w.transfer_fee_idr)}
+                      </span>
+                    ),
+                  },
+                  {
+                    key: "status",
+                    header: "Status",
+                    align: "center",
+                    render: (w) => (
+                      <span
+                        className={`px-2 py-0.5 rounded-full text-[10px] font-bold border ${
+                          w.status === "SUCCEEDED"
+                            ? "bg-emerald-50 text-emerald-800 border-emerald-200"
+                            : w.status === "FAILED" || w.status === "REJECTED"
+                            ? "bg-rose-50 text-rose-800 border-rose-200"
+                            : "bg-amber-50 text-amber-800 border-amber-200"
+                        }`}
+                      >
+                        {w.status}
+                      </span>
+                    ),
+                  },
+                ] as DataTableColumn<WithdrawalRequestEntity>[]}
+              />
             </div>
           )}
         </div>

@@ -23,6 +23,7 @@ import {
   ReviewEntryDto,
   BusinessReviewSummary,
 } from "@/lib/afterSalesApi";
+import { DataTable, DataTableColumn } from "@/components/ui/DataTable";
 
 function formatDateID(iso?: string | null): string {
   if (!iso) return "—";
@@ -424,182 +425,122 @@ function MerchantReviewsContent() {
           </div>
         </div>
 
-        {/* Daftar Ulasan */}
-        {loading ? (
-          <div className="bg-white rounded-2xl border border-slate-200 p-12 text-center">
-            <div className="w-8 h-8 rounded-full border-2 border-slate-900 border-t-transparent animate-spin mx-auto mb-3" />
-            <p className="text-sm font-bold text-slate-700">Memuat ulasan pelanggan toko...</p>
-          </div>
-        ) : filteredReviews.length === 0 ? (
-          <div className="bg-white rounded-2xl border border-slate-200 p-12 text-center max-w-lg mx-auto">
-            <div className="w-12 h-12 rounded-2xl bg-slate-100 text-slate-400 flex items-center justify-center mx-auto mb-3">
-              <ChatCircleText size={24} weight="duotone" />
-            </div>
-            <h3 className="text-base font-black text-slate-900">Belum Ada Ulasan yang Cocok</h3>
-            <p className="text-xs text-slate-500 mt-1">
-              Ulasan pelanggan akan tampil di sini setelah pesanan barang selesai dan pelanggan mengirimkan penilaian.
-            </p>
-          </div>
-        ) : (
-          <div className="space-y-4">
-            {filteredReviews.map((rev) => {
-              const isProduct = rev.target_type === "PRODUCT";
-              const customerName =
-                rev.customer_display_name ||
-                rev.submission?.customer_display_name ||
-                "Pelanggan SERVIO";
-              const orderRef =
-                rev.source_order_id || rev.submission?.source_order_id || "—";
-              const orderedAt = rev.ordered_at || rev.submission?.ordered_at;
-              const submittedAt =
-                rev.submitted_at || rev.submission?.submitted_at || rev.created_at;
-              const commentText = rev.text || rev.review_text || rev.comment;
-              const replyBody = rev.reply?.text || rev.reply?.reply_text;
-
-              return (
-                <div
-                  key={rev.id}
-                  className="bg-white rounded-2xl border border-slate-200/90 p-5 shadow-xs hover:border-slate-300 transition"
-                >
-                  <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3 pb-3.5 border-b border-slate-100">
-                    <div className="space-y-1">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span
-                          className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-extrabold uppercase tracking-wider ${
-                            isProduct
-                              ? "bg-amber-50 text-amber-800 border border-amber-200"
-                              : "bg-blue-50 text-blue-800 border border-blue-200"
-                          }`}
-                        >
-                          {isProduct ? <Package size={12} weight="bold" /> : <Storefront size={12} weight="bold" />}
-                          {isProduct ? "Ulasan Produk (PRODUCT)" : "Pelayanan Toko (MERCHANT)"}
-                        </span>
-                        <span className="text-xs font-extrabold text-slate-900">{customerName}</span>
-                        <span className="text-xs text-slate-400">•</span>
-                        <span className="inline-flex items-center gap-1 text-xs font-mono font-bold text-slate-600">
-                          <Receipt size={13} />
-                          Order #{orderRef}
-                        </span>
-                      </div>
-
-                      <p className="text-xs font-bold text-slate-700">
-                        Target ID: <span className="text-slate-900 font-mono">{rev.target_id}</span>
-                      </p>
-
-                      <div className="flex flex-wrap items-center gap-4 text-[11px] text-slate-500 font-medium pt-0.5">
-                        <span className="inline-flex items-center gap-1">
-                          <CalendarBlank size={13} className="text-slate-400" />
-                          Dipesan pada: <strong className="text-slate-700">{formatDateID(orderedAt)}</strong>
-                        </span>
-                        <span className="inline-flex items-center gap-1">
-                          <Clock size={13} className="text-slate-400" />
-                          Diulas pada: <strong className="text-slate-700">{formatDateID(submittedAt)}</strong>
-                        </span>
-                      </div>
-                    </div>
-
-                    <div className="flex items-center gap-2 self-start">
-                      <div className="flex items-center gap-1 px-3 py-1 rounded-xl bg-amber-50 border border-amber-200/80">
-                        {Array.from({ length: 5 }).map((_, idx) => (
-                          <Star
-                            key={idx}
-                            size={14}
-                            weight={idx < rev.rating ? "fill" : "regular"}
-                            className={idx < rev.rating ? "text-amber-500" : "text-slate-300"}
-                          />
-                        ))}
-                        <span className="ml-1 text-xs font-black text-amber-900">
-                          {Number(rev.rating).toFixed(1)}
-                        </span>
-                      </div>
-                      {rev.reply ? (
-                        <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-700 text-[11px] font-bold">
-                          <CheckCircle size={13} weight="fill" />
-                          Sudah Dibalas
-                        </span>
-                      ) : (
-                        <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-[11px] font-bold">
-                          Belum Dibalas
-                        </span>
-                      )}
-                    </div>
-                  </div>
-
-                  {/* Isi Komentar */}
-                  <div className="py-3.5">
-                    {commentText ? (
-                      <p className="text-sm text-slate-800 leading-relaxed whitespace-pre-line">
-                        {commentText}
-                      </p>
-                    ) : (
-                      <p className="text-xs italic text-slate-400">
-                        Pelanggan memberikan rating bintang tanpa komentar tertulis.
-                      </p>
-                    )}
-
-                    {/* Media Lampiran */}
-                    {rev.media_refs && rev.media_refs.length > 0 && (
-                      <div className="flex flex-wrap gap-2 mt-3">
-                        {rev.media_refs.map((url, idx) => (
-                          <a
-                            key={`${url}-${idx}`}
-                            href={url}
-                            target="_blank"
-                            rel="noreferrer"
-                            className="block w-16 h-16 rounded-xl overflow-hidden border border-slate-200 hover:opacity-90 transition"
-                          >
-                            <img
-                              src={url}
-                              alt={`Review media ${idx + 1}`}
-                              className="w-full h-full object-cover"
-                            />
-                          </a>
-                        ))}
-                      </div>
-                    )}
-
-                    {/* Balasan Resmi Toko */}
-                    {rev.reply && (
-                      <div className="mt-3.5 p-3.5 rounded-xl bg-slate-50 border border-slate-200/80">
-                        <div className="flex items-center justify-between text-[11px] font-bold text-slate-600 mb-1">
-                          <span className="inline-flex items-center gap-1.5 text-slate-900">
-                            <Sparkle size={13} weight="fill" className="text-blue-600" />
-                            Balasan Resmi Toko
-                          </span>
-                          <span>{formatDateID(rev.reply.updated_at || rev.reply.created_at)}</span>
-                        </div>
-                        <p className="text-xs text-slate-700 leading-relaxed whitespace-pre-line">
-                          {replyBody}
-                        </p>
-                      </div>
-                    )}
-                  </div>
-
-                  {/* Action Bar */}
-                  <div className="pt-3 border-t border-slate-100 flex flex-wrap items-center justify-end gap-2">
-                    <button
-                      onClick={() => setViewingReview(rev)}
-                      className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-bold text-slate-700 transition"
+        {/* Tabel Daftar Ulasan */}
+        <DataTable<ReviewEntryDto>
+          data={filteredReviews}
+          rowKey={(rev) => rev.id}
+          isLoading={loading}
+          emptyTitle="Belum Ada Ulasan yang Cocok"
+          emptyDescription="Ulasan pelanggan akan tampil di sini setelah pesanan selesai dan pelanggan mengirimkan penilaian."
+          columns={[
+            {
+              key: "date",
+              header: "Tanggal Ulasan",
+              render: (rev) => (
+                <div className="whitespace-nowrap">
+                  <p className="text-xs font-semibold text-slate-900">
+                    {formatDateID(rev.submitted_at || rev.submission?.submitted_at || rev.created_at)}
+                  </p>
+                  <p className="font-mono text-[10px] text-slate-500">
+                    Order #{rev.source_order_id || rev.submission?.source_order_id || "-"}
+                  </p>
+                </div>
+              ),
+            },
+            {
+              key: "customer",
+              header: "Pembeli & Kategori",
+              render: (rev) => {
+                const isProduct = rev.target_type === "PRODUCT";
+                const customerName = rev.customer_display_name || rev.submission?.customer_display_name || "Pelanggan";
+                return (
+                  <div className="min-w-[160px] space-y-1">
+                    <p className="font-bold text-xs text-slate-900">{customerName}</p>
+                    <span
+                      className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold border ${
+                        isProduct
+                          ? "bg-amber-50 text-amber-800 border-amber-200"
+                          : "bg-sky-50 text-[#0F4C81] border-sky-200"
+                      }`}
                     >
-                      <Eye size={14} weight="bold" />
-                      Detail Ulasan
+                      {isProduct ? "Ulasan Produk" : "Pelayanan Toko"}
+                    </span>
+                  </div>
+                );
+              },
+            },
+            {
+              key: "rating",
+              header: "Penilaian",
+              align: "center",
+              render: (rev) => (
+                <div className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-amber-50 border border-amber-200 text-amber-900 font-bold text-xs">
+                  <Star size={12} weight="fill" className="text-amber-500" />
+                  <span>{Number(rev.rating).toFixed(1)}</span>
+                </div>
+              ),
+            },
+            {
+              key: "comment",
+              header: "Isi Ulasan",
+              render: (rev) => {
+                const commentText = rev.text || rev.review_text || rev.comment;
+                return (
+                  <p className="text-xs text-slate-700 line-clamp-2 max-w-md">
+                    {commentText || <span className="italic text-slate-400">Tanpa komentar tertulis</span>}
+                  </p>
+                );
+              },
+            },
+            {
+              key: "reply",
+              header: "Status Balasan",
+              align: "center",
+              render: (rev) =>
+                rev.reply ? (
+                  <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-700 text-[10px] font-bold">
+                    <CheckCircle size={12} weight="fill" />
+                    Sudah Dibalas
+                  </span>
+                ) : (
+                  <span className="inline-flex items-center px-2.5 py-0.5 rounded-full bg-rose-50 border border-rose-200 text-rose-700 text-[10px] font-bold">
+                    Belum Dibalas
+                  </span>
+                ),
+            },
+            {
+              key: "actions",
+              header: "Aksi",
+              align: "right",
+              render: (rev) => {
+                const replyBody = rev.reply?.text || rev.reply?.reply_text;
+                return (
+                  <div className="inline-flex items-center justify-end gap-1.5 whitespace-nowrap">
+                    <button
+                      type="button"
+                      onClick={() => setViewingReview(rev)}
+                      className="h-7 px-2.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-xs font-bold text-slate-700 cursor-pointer inline-flex items-center gap-1"
+                    >
+                      <Eye size={13} weight="bold" />
+                      <span>Detail</span>
                     </button>
                     <button
+                      type="button"
                       onClick={() => {
                         setReplyingReview(rev);
                         setReplyText(replyBody || "");
                       }}
-                      className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold transition"
+                      className="h-7 px-2.5 rounded-lg bg-[#0F4C81] hover:bg-[#0B3B63] text-white text-xs font-bold cursor-pointer inline-flex items-center gap-1"
                     >
-                      <PaperPlaneRight size={14} weight="bold" />
-                      {rev.reply ? "Edit Balasan Resmi" : "Balas Ulasan"}
+                      <PaperPlaneRight size={13} weight="bold" />
+                      <span>{rev.reply ? "Ubah Balasan" : "Balas"}</span>
                     </button>
                   </div>
-                </div>
-              );
-            })}
-          </div>
-        )}
+                );
+              },
+            },
+          ] as DataTableColumn<ReviewEntryDto>[]}
+        />
       </div>
 
       {/* Modal Detail Ulasan */}

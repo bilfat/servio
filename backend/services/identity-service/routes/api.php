@@ -235,6 +235,8 @@ Route::prefix('v1')->group(function () {
         Route::post('/provider/worker-invitations', [WorkerInvitationController::class, 'inviteWorker']);
         Route::get('/provider/worker-invitations', [WorkerInvitationController::class, 'listInvitations']);
         Route::post('/provider/worker-invitations/{id}/resend', [WorkerInvitationController::class, 'resendInvitation']);
+        Route::post('/provider/workers/{id}/suspend', [WorkerInvitationController::class, 'suspendWorker']);
+        Route::post('/provider/workers/{id}/reactivate', [WorkerInvitationController::class, 'reactivateWorker']);
         Route::post('/provider/workers/{id}/deactivate', [WorkerInvitationController::class, 'deactivateWorker']);
 
         // Staff Onboarding Steps

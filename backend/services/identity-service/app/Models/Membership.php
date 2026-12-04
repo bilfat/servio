@@ -20,6 +20,8 @@ class Membership extends Model
         'invitation_id',
         'started_at',
         'ended_at',
+        'suspended_until',
+        'suspension_reason',
     ];
 
     protected function casts(): array
@@ -27,6 +29,7 @@ class Membership extends Model
         return [
             'started_at' => 'datetime',
             'ended_at' => 'datetime',
+            'suspended_until' => 'datetime',
         ];
     }
 

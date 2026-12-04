@@ -27,7 +27,7 @@ class CustomerReviewController
             'source_order_id' => 'required|string',
             'source_merchant_order_id' => 'nullable|string',
             'ratings' => 'required|array|min:2',
-            'ratings.*.target_type' => 'required|string|in:PRODUCT,SERVICE,MERCHANT,PROVIDER',
+            'ratings.*.target_type' => 'required|string|in:PRODUCT,SERVICE,MERCHANT,PROVIDER,WORKER',
             'ratings.*.target_id' => 'required|string',
             'ratings.*.rating' => 'required|integer|min:1|max:5',
             'ratings.*.text' => 'nullable|string|max:2000',

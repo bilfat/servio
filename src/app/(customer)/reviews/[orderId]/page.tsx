@@ -60,9 +60,21 @@ export default function RatingReviewPage() {
   const [existingReview, setExistingReview] = useState<ReviewSubmission | null>(null);
   const [isLoadingReview, setIsLoadingReview] = useState(true);
 
-  // Rating state: 1 target item (Product/Service) + 1 target business (Merchant/Provider)
+  // Rating state: 1 target item (Product/Service) + 1 target business (Merchant/Provider) + 1 target worker (Technician)
   const [itemRating, setItemRating] = useState(5);
   const [businessRating, setBusinessRating] = useState(5);
+  const [workerRating, setWorkerRating] = useState(5);
+
+  const assignedWorkerId =
+    matchedServiceOrder?.assignment?.workerId ||
+    matchedServiceOrder?.diagnosis?.workerId ||
+    (order as any)?.workerId ||
+    null;
+  const assignedWorkerName =
+    matchedServiceOrder?.assignment?.workerName ||
+    matchedServiceOrder?.diagnosis?.workerName ||
+    (order as any)?.workerName ||
+    "Teknisi Pelaksana";
 
   const [selectedTags, setSelectedTags] = useState<string[]>([
     "Sangat Tepat Waktu",
@@ -128,9 +140,9 @@ export default function RatingReviewPage() {
         .filter(Boolean)
         .join("\n\n");
 
-      // Resolve authentic item & business targets from order context
+      // Resolve authentic item, business, & technician targets from order context
       const ratingsPayload: Array<{
-        target_type: "PRODUCT" | "SERVICE" | "MERCHANT" | "PROVIDER";
+        target_type: "PRODUCT" | "SERVICE" | "MERCHANT" | "PROVIDER" | "WORKER";
         target_id: string;
         rating: number;
         text?: string;
@@ -182,6 +194,15 @@ export default function RatingReviewPage() {
             text: fullText || undefined,
           }
         );
+
+        if (!isGoods && assignedWorkerId) {
+          ratingsPayload.push({
+            target_type: "WORKER",
+            target_id: assignedWorkerId,
+            rating: workerRating,
+            text: fullText || undefined,
+          });
+        }
       }
 
       const res = await afterSalesApi.customer.submitReview({
@@ -367,7 +388,11 @@ export default function RatingReviewPage() {
                 <Star size={24} weight="fill" className="text-amber-500" />
                 <div className="leading-tight">
                   <span className="text-lg font-bold text-slate-900">
-                    {((itemRating + businessRating) / 2).toFixed(1)}
+                    {(
+                      (!isGoods && assignedWorkerId
+                        ? (itemRating + businessRating + workerRating) / 3
+                        : (itemRating + businessRating) / 2)
+                    ).toFixed(1)}
                   </span>
                   <span className="text-xs text-slate-400"> / 5.0</span>
                   <p className="text-[10px] text-amber-700 font-bold uppercase">Rata-rata</p>
@@ -449,6 +474,37 @@ export default function RatingReviewPage() {
                     <span className="text-xs font-bold text-slate-700 ml-2">{businessRating}.0</span>
                   </div>
                 </div>
+
+                {/* 3. Technician Rating (SERVICE orders with assigned technician) */}
+                {!isGoods && assignedWorkerId && (
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-4 bg-teal-50/50 rounded-2xl border border-teal-200/70">
+                    <div>
+                      <p className="text-sm font-bold text-slate-800">
+                        Kinerja Teknisi Pelaksana ({assignedWorkerName})
+                      </p>
+                      <p className="text-xs text-slate-500">
+                        Ketepatan waktu, sikap ramah, dan kecermatan teknisi di lokasi
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-1.5 self-end sm:self-center">
+                      {[1, 2, 3, 4, 5].map((star) => (
+                        <button
+                          type="button"
+                          key={star}
+                          onClick={() => setWorkerRating(star)}
+                          className="p-1 hover:scale-110 transition-transform cursor-pointer"
+                        >
+                          <Star
+                            size={26}
+                            weight={star <= workerRating ? "fill" : "regular"}
+                            className={star <= workerRating ? "text-amber-400" : "text-slate-300"}
+                          />
+                        </button>
+                      ))}
+                      <span className="text-xs font-bold text-slate-700 ml-2">{workerRating}.0</span>
+                    </div>
+                  </div>
+                )}
               </div>
             </div>
 

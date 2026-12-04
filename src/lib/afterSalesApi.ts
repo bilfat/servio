@@ -243,8 +243,10 @@ export interface ReviewEntry {
   submission_id?: string;
   review_submission_id: string;
   owner_org_id?: string | null;
-  target_type: "PRODUCT" | "SERVICE" | "MERCHANT" | "PROVIDER";
+  target_type: "PRODUCT" | "SERVICE" | "MERCHANT" | "PROVIDER" | "WORKER";
   target_id: string;
+  target_name?: string | null;
+  worker_name?: string | null;
   rating: number;
   text?: string | null;
   review_text?: string | null;
@@ -298,6 +300,14 @@ export interface BusinessReputation {
 
 export type BusinessReputationDto = BusinessReputation;
 
+export interface WorkerRatingSummary {
+  worker_id: string;
+  worker_name: string;
+  average_rating: number;
+  total_reviews: number;
+  distribution?: Record<string, number>;
+}
+
 export interface BusinessReviewSummary {
   org_id: string;
   org_type: "MERCHANT" | "PROVIDER";
@@ -313,6 +323,9 @@ export interface BusinessReviewSummary {
   service_total_ratings: number;
   provider_average_rating: number;
   provider_total_ratings: number;
+  worker_average_rating?: number;
+  worker_total_ratings?: number;
+  worker_ratings?: WorkerRatingSummary[];
   total_reviews: number;
   unreplied_count: number;
 }
@@ -357,7 +370,7 @@ export interface SubmitReviewPayload {
   source_order_id: string;
   source_merchant_order_id?: string | null;
   ratings: Array<{
-    target_type: "PRODUCT" | "SERVICE" | "MERCHANT" | "PROVIDER";
+    target_type: "PRODUCT" | "SERVICE" | "MERCHANT" | "PROVIDER" | "WORKER";
     target_id: string;
     rating: number; // 1-5
     text?: string;
@@ -899,10 +912,17 @@ export const afterSalesApi = {
     },
 
     // Reviews
-    async getReviews(params?: { per_page?: number; page?: number }) {
+    async getReviews(params?: {
+      per_page?: number;
+      page?: number;
+      target_type?: string;
+      unreplied_only?: boolean;
+    }) {
       const q = new URLSearchParams();
       if (params?.per_page) q.set("per_page", String(params.per_page));
       if (params?.page) q.set("page", String(params.page));
+      if (params?.target_type && params.target_type !== "ALL") q.set("target_type", params.target_type);
+      if (params?.unreplied_only) q.set("unreplied_only", "1");
       const qs = q.toString() ? `?${q.toString()}` : "";
       const res = await apiFetch<ReviewEntry[]>(`/after-sales/business/reviews${qs}`);
       if (res.success && Array.isArray(res.data)) {

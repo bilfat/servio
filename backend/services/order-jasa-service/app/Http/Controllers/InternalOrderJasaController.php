@@ -34,7 +34,10 @@ class InternalOrderJasaController
     public function show(Request $request, string $id): JsonResponse
     {
         if ($request->query('projection') === 'eligibility') {
-            $order = ServiceOrder::select([
+            $order = ServiceOrder::with([
+                'booking.activeAssignment.attempt',
+                'execution',
+            ])->select([
                 'id',
                 'customer_id',
                 'provider_org_id',
@@ -51,6 +54,11 @@ class InternalOrderJasaController
 
             $serviceSnapshot = is_array($order->service_snapshot) ? $order->service_snapshot : [];
             $recipientSnapshot = is_array($order->recipient_snapshot) ? $order->recipient_snapshot : [];
+            $attempt = $order->booking?->activeAssignment?->attempt;
+            $workerId = $order->execution?->worker_id
+                ?: $order->booking?->activeAssignment?->worker_id
+                ?: $attempt?->worker_id;
+            $workerName = $attempt?->worker_name ?? null;
 
             $serviceTitle = $serviceSnapshot['title']
                 ?? $serviceSnapshot['name']
@@ -62,6 +70,8 @@ class InternalOrderJasaController
                 'customer_id' => $order->customer_id,
                 'provider_org_id' => $order->provider_org_id,
                 'service_offering_id' => $order->service_offering_id,
+                'worker_id' => $workerId,
+                'worker_name' => $workerName,
                 'service_snapshot' => [
                     'id' => $serviceSnapshot['id'] ?? $order->service_offering_id,
                     'title' => $serviceTitle,

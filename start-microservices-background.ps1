@@ -103,8 +103,10 @@ $reverbStderr = Join-Path $logsDir "service-8089-reverb-err.log"
 if (Test-Path $reverbStdout) { Remove-Item $reverbStdout -Force }
 if (Test-Path $reverbStderr) { Remove-Item $reverbStderr -Force }
 
+$reverbArgList = $opcacheFlags + @("artisan", "reverb:start", "--host=0.0.0.0", "--port=8089")
+
 $reverbProc = Start-Process -FilePath "php" `
-    -ArgumentList @("artisan", "reverb:start", "--host=0.0.0.0", "--port=8089") `
+    -ArgumentList $reverbArgList `
     -WorkingDirectory $chatPath `
     -WindowStyle Hidden `
     -RedirectStandardOutput $reverbStdout `
@@ -115,10 +117,10 @@ Write-Host ("Started Laravel Reverb WebSocket (Port 8089) [PID: " + $reverbProc.
 
 Write-Host "`nWaiting for all microservices and Reverb to initialize..." -ForegroundColor Yellow
 
-# Dynamic polling: wait up to 12 seconds for all ports to listen, checking every 400ms
+# Dynamic polling: wait up to 25 seconds for all ports to listen, checking every 400ms
 $expectedPorts = ($services | ForEach-Object { $_.Port }) + 8089
 $sw = [System.Diagnostics.Stopwatch]::StartNew()
-$maxWaitSec = 12
+$maxWaitSec = 25
 
 while ($sw.Elapsed.TotalSeconds -lt $maxWaitSec) {
     $allReady = $true

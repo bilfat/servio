@@ -18,7 +18,7 @@ class CreateServiceOfferingRequest extends FormRequest
     {
         return [
             'service_definition_id' => 'required|uuid',
-            'display_name' => 'required|string|max:191',
+            'display_name' => 'nullable|string|max:191',
             'description' => 'nullable|string',
             'included_items' => 'nullable|array',
             'included_items.*' => 'string|max:255',

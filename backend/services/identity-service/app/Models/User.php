@@ -27,6 +27,8 @@ class User extends Authenticatable
         'phone_verified_at',
         'last_login_at',
         'suspended_at',
+        'suspended_until',
+        'suspension_reason',
     ];
 
     protected $hidden = [
@@ -40,6 +42,7 @@ class User extends Authenticatable
             'phone_verified_at' => 'datetime',
             'last_login_at' => 'datetime',
             'suspended_at' => 'datetime',
+            'suspended_until' => 'datetime',
             'authz_version' => 'integer',
         ];
     }
@@ -56,6 +59,69 @@ class User extends Authenticatable
     public function getAuthPassword(): ?string
     {
         return $this->password_hash;
+    }
+
+    /**
+     * Automatically restore expired timed suspensions on both user and worker memberships.
+     */
+    public function restoreExpiredSuspensionIfApplicable(): bool
+    {
+        $now = now();
+        $expiredMemberships = Membership::where('user_id', $this->id)
+            ->where('status', 'SUSPENDED')
+            ->whereNotNull('suspended_until')
+            ->where('suspended_until', '<=', $now)
+            ->get();
+
+        foreach ($expiredMemberships as $membership) {
+            $membership->status = 'ACTIVE';
+            $membership->suspended_until = null;
+            $membership->suspension_reason = null;
+            $membership->save();
+
+            RoleAssignment::where('membership_id', $membership->id)
+                ->where('status', 'REVOKED')
+                ->update(['status' => 'ACTIVE', 'revoked_at' => null, 'reason' => null]);
+        }
+
+        if ($this->status === 'SUSPENDED' && $this->suspended_until !== null && $this->suspended_until->lte($now)) {
+            $this->status = 'ACTIVE';
+            $this->suspended_at = null;
+            $this->suspended_until = null;
+            $this->suspension_reason = null;
+            $this->authz_version = ($this->authz_version ?? 0) + 1;
+            $this->save();
+
+            return true;
+        }
+
+        if ($expiredMemberships->isNotEmpty()) {
+            $this->authz_version = ($this->authz_version ?? 0) + 1;
+            $this->save();
+            return true;
+        }
+
+        return false;
+    }
+
+    /**
+     * Format a clear Indonesian suspension notice for login and session rejection.
+     */
+    public function suspensionMessage(): string
+    {
+        $untilText = $this->suspended_until
+            ? $this->suspended_until->timezone('Asia/Jakarta')->format('d/m/Y H:i') . ' WIB'
+            : null;
+
+        $base = $untilText
+            ? "Akun Anda sedang ditangguhkan hingga {$untilText}."
+            : 'Akun Anda sedang ditangguhkan.';
+
+        if (!empty($this->suspension_reason)) {
+            return "{$base} Alasan: {$this->suspension_reason}";
+        }
+
+        return "{$base} Hubungi pengelola bengkel atau tim dukungan untuk informasi lebih lanjut.";
     }
 
     public function profile()

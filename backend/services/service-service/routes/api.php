@@ -4,6 +4,7 @@ use App\Http\Controllers\AdminCapabilityController;
 use App\Http\Controllers\AdminServiceDefinitionController;
 use App\Http\Controllers\AdminServiceDefinitionRequestController;
 use App\Http\Controllers\HealthController;
+use App\Http\Controllers\ProviderServiceDefinitionController;
 use App\Http\Controllers\ProviderServiceDefinitionRequestController;
 use App\Http\Controllers\ProviderServiceMediaController;
 use App\Http\Controllers\ProviderServiceOfferingController;
@@ -30,6 +31,10 @@ Route::prefix('v1')->group(function () {
 
     // P04: Canonical service definitions
     Route::get('/service-definitions', [ServiceCatalogController::class, 'definitions'])
+        ->middleware('service.auth:optional');
+
+    // P04B: Check global availability of master service name
+    Route::get('/service-definitions/check-availability', [ServiceCatalogController::class, 'checkAvailability'])
         ->middleware('service.auth:optional');
 
     // P05: Capabilities list
@@ -84,7 +89,11 @@ Route::prefix('v1')->group(function () {
     Route::delete('/provider/services/{id}', [ProviderServiceOfferingController::class, 'destroy'])
         ->middleware(['service.auth:required', 'service.perm:service.offering.archive_own', 'service.idempotency']);
 
-    // R01: Submit canonical definition request
+    // R01: Create canonical master service definition directly (immediately ACTIVE)
+    Route::post('/provider/service-definitions', [ProviderServiceDefinitionController::class, 'store'])
+        ->middleware(['service.auth:required', 'service.perm:service.offering.create', 'service.idempotency']);
+
+    // R02: Submit canonical definition request
     Route::post('/provider/service-definition-requests', [ProviderServiceDefinitionRequestController::class, 'store'])
         ->middleware(['service.auth:required', 'service.perm:service.definition_request.submit', 'service.idempotency']);
 

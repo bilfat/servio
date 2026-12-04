@@ -63,4 +63,41 @@ class ServiceDefinition extends Model
     {
         return $this->status === 'ACTIVE';
     }
+
+    /**
+     * Normalize display spacing (trim edges, collapse multiple whitespace chars).
+     */
+    public static function sanitizeDisplayName(string $name): string
+    {
+        $collapsed = preg_replace('/\s+/u', ' ', trim($name));
+
+        return $collapsed !== null ? $collapsed : trim($name);
+    }
+
+    /**
+     * Canonical comparison key (lowercase, whitespace-collapsed, case-insensitive).
+     */
+    public static function normalizeCanonicalName(string $name): string
+    {
+        return mb_strtolower(self::sanitizeDisplayName($name), 'UTF-8');
+    }
+
+    /**
+     * Find any globally conflicting master service definition regardless of category/subcategory.
+     */
+    public static function findGlobalDuplicate(string $name, ?string $excludeId = null): ?self
+    {
+        $normalized = self::normalizeCanonicalName($name);
+        if ($normalized === '') {
+            return null;
+        }
+
+        $query = static::query()->where('normalized_name', $normalized);
+
+        if ($excludeId !== null && $excludeId !== '') {
+            $query->where('id', '!=', $excludeId);
+        }
+
+        return $query->first();
+    }
 }

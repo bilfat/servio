@@ -12,7 +12,14 @@ export interface DrawerProps {
   children: React.ReactNode;
   footer?: React.ReactNode;
   position?: "bottom" | "right";
+  size?: "md" | "lg" | "xl";
 }
+
+const RIGHT_SIZE_CLASSES = {
+  md: "max-w-md",
+  lg: "max-w-xl",
+  xl: "max-w-2xl",
+};
 
 export function Drawer({
   isOpen,
@@ -22,6 +29,7 @@ export function Drawer({
   children,
   footer,
   position = "bottom",
+  size = "md",
 }: DrawerProps) {
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -60,7 +68,7 @@ export function Drawer({
             className={`relative z-10 bg-white border-slate-200/90 shadow-servio-lg font-body flex flex-col ${
               isBottom
                 ? "self-end w-full max-h-[85vh] rounded-t-3xl border-t"
-                : "h-full w-full max-w-md border-l"
+                : `h-full w-full ${RIGHT_SIZE_CLASSES[size]} border-l`
             }`}
           >
             {/* Grab handle for bottom sheet */}

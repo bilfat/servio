@@ -10,6 +10,7 @@ use App\Models\ServiceDefinition;
 use App\Models\ServiceDefinitionMedia;
 use App\Support\ApiResponse;
 use App\Support\AuthenticatedActor;
+use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -73,21 +74,54 @@ class AdminServiceDefinitionController extends Controller
             );
         }
 
-        $code = $request->input('code') ?: 'DEF-' . strtoupper(Str::slug($request->input('name'))) . '-' . Str::random(4);
+        $sanitizedName = ServiceDefinition::sanitizeDisplayName((string) $request->input('name'));
+        $normalizedName = ServiceDefinition::normalizeCanonicalName($sanitizedName);
 
-        return DB::transaction(function () use ($request, $actor, $code) {
-            $definition = ServiceDefinition::create([
-                'id' => (string) Str::uuid(),
-                'code' => $code,
-                'name' => $request->input('name'),
-                'normalized_name' => mb_strtolower(trim($request->input('name'))),
-                'category_id' => $request->input('category_id'),
-                'subcategory_id' => $request->input('subcategory_id'),
-                'description' => $request->input('description'),
-                'status' => 'DRAFT',
-                'created_by_user_id' => $actor->id,
-                'lock_version' => 1,
-            ]);
+        if ($normalizedName === '') {
+            return ApiResponse::error(
+                'SERVICE_VALIDATION_FAILED',
+                'Nama layanan master tidak boleh kosong.',
+                422,
+                ['name' => ['Nama layanan wajib diisi.']]
+            );
+        }
+
+        $existing = ServiceDefinition::findGlobalDuplicate($sanitizedName);
+        if ($existing) {
+            return ApiResponse::error(
+                'SERVICE_DEFINITION_DUPLICATE',
+                "Nama layanan \"{$existing->name}\" sudah terdaftar di Master Layanan (pengecekan tidak membedakan huruf besar/kecil atau spasi).",
+                409,
+                [
+                    'name' => ['Nama layanan sudah terdaftar di master database global.'],
+                    'conflict' => [
+                        'id' => $existing->id,
+                        'name' => $existing->name,
+                        'normalized_name' => $existing->normalized_name,
+                        'category_id' => $existing->category_id,
+                        'subcategory_id' => $existing->subcategory_id,
+                        'status' => $existing->status,
+                    ],
+                ]
+            );
+        }
+
+        $code = $request->input('code') ?: 'DEF-' . strtoupper(Str::slug($sanitizedName)) . '-' . Str::random(4);
+
+        try {
+            return DB::transaction(function () use ($request, $actor, $code, $sanitizedName, $normalizedName) {
+                $definition = ServiceDefinition::create([
+                    'id' => (string) Str::uuid(),
+                    'code' => $code,
+                    'name' => $sanitizedName,
+                    'normalized_name' => $normalizedName,
+                    'category_id' => $request->input('category_id'),
+                    'subcategory_id' => $request->input('subcategory_id'),
+                    'description' => $request->input('description'),
+                    'status' => 'DRAFT',
+                    'created_by_user_id' => $actor->id,
+                    'lock_version' => 1,
+                ]);
 
             if ($capIds = $request->input('capability_ids')) {
                 $definition->capabilities()->sync($capIds);
@@ -110,8 +144,15 @@ class AdminServiceDefinitionController extends Controller
 
             $definition->load('capabilities');
 
-            return ApiResponse::success($definition, 'SERVICE_DEFINITION_CREATED', 201);
-        });
+                return ApiResponse::success($definition, 'SERVICE_DEFINITION_CREATED', 201);
+            });
+        } catch (UniqueConstraintViolationException) {
+            return ApiResponse::error(
+                'SERVICE_DEFINITION_DUPLICATE',
+                'Nama layanan sudah terdaftar di Master Layanan.',
+                409
+            );
+        }
     }
 
     /**
@@ -144,12 +185,28 @@ class AdminServiceDefinitionController extends Controller
             'capability_ids.*' => 'uuid',
         ]);
 
+        $sanitizedName = null;
+        $normalizedName = null;
+        if ($request->filled('name')) {
+            $sanitizedName = ServiceDefinition::sanitizeDisplayName((string) $request->input('name'));
+            $normalizedName = ServiceDefinition::normalizeCanonicalName($sanitizedName);
+            $existing = ServiceDefinition::findGlobalDuplicate($sanitizedName, $definition->id);
+            if ($existing) {
+                return ApiResponse::error(
+                    'SERVICE_DEFINITION_DUPLICATE',
+                    "Nama layanan \"{$existing->name}\" sudah terdaftar di Master Layanan.",
+                    409,
+                    ['name' => ['Nama layanan sudah digunakan oleh master lain.']]
+                );
+            }
+        }
+
         $before = $definition->toArray();
 
-        return DB::transaction(function () use ($request, $definition, $before) {
-            if ($request->has('name')) {
-                $definition->name = $request->input('name');
-                $definition->normalized_name = mb_strtolower(trim($request->input('name')));
+        return DB::transaction(function () use ($request, $definition, $before, $sanitizedName, $normalizedName) {
+            if ($sanitizedName !== null && $normalizedName !== null) {
+                $definition->name = $sanitizedName;
+                $definition->normalized_name = $normalizedName;
             }
             if ($request->has('description')) {
                 $definition->description = $request->input('description');

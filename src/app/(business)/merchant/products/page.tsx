@@ -26,6 +26,7 @@ import type { ApiProduct, ApiProductVariant, ApiBrand } from "@/types/domain";
 import { getProductMediaUrl } from "@/types/domain";
 import { Button } from "@/components/ui/Button";
 import { Badge } from "@/components/ui/Badge";
+import { DataTable, DataTableColumn } from "@/components/ui/DataTable";
 import { Modal } from "@/components/ui/Modal";
 import { Toast } from "@/components/feedback/Toast";
 import Link from "next/link";
@@ -881,15 +882,24 @@ function MerchantProductsContent() {
             </p>
           </div>
 
-          <Button
-            variant="primary"
-            size="md"
-            onClick={() => setIsAddModalOpen(true)}
-            className="flex items-center gap-2 bg-[#0F4C81] text-white"
-          >
-            <Plus size={18} weight="bold" />
-            <span>Tambah Produk Baru</span>
-          </Button>
+          <div className="flex items-center gap-2 flex-wrap">
+            <Link
+              href="/merchant/stocks"
+              className="px-3.5 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-bold text-slate-700 inline-flex items-center gap-1.5 shadow-2xs"
+            >
+              <Stack size={16} weight="bold" className="text-[#0F4C81]" />
+              <span>Manajemen Stok (Batch)</span>
+            </Link>
+            <Button
+              variant="primary"
+              size="md"
+              onClick={() => setIsAddModalOpen(true)}
+              className="flex items-center gap-2 bg-[#0F4C81] text-white"
+            >
+              <Plus size={18} weight="bold" />
+              <span>Tambah Produk Baru</span>
+            </Button>
+          </div>
         </div>
       </div>
 
@@ -963,267 +973,264 @@ function MerchantProductsContent() {
           </div>
         </div>
 
-        {/* Product Table */}
-        <div className="bg-white rounded-2xl border border-slate-200/80 overflow-hidden shadow-2xs">
-          {loading ? (
-            <div className="p-16 text-center text-xs text-slate-400">Memuat katalog produk toko...</div>
-          ) : filteredProducts.length === 0 ? (
-            <div className="p-16 text-center text-xs text-slate-400">
-              {statusFilter === "ALL"
-                ? 'Belum ada produk terdaftar. Klik "Tambah Produk Baru" untuk memulai.'
-                : statusFilter === "ACTIVE"
-                ? "Tidak ada produk aktif saat ini. Aktifkan produk dari tab Draf setelah mengunggah foto."
-                : statusFilter === "DRAFT"
-                ? "Tidak ada produk berstatus draf saat ini."
-                : "Tidak ada produk nonaktif atau diarsipkan."}
-            </div>
-          ) : (
-            <div className="overflow-x-auto">
-              <table className="w-full text-left border-collapse text-xs">
-                <thead>
-                  <tr className="bg-slate-50/80 border-b border-slate-200 text-slate-500 font-semibold uppercase tracking-wider text-[10px]">
-                    <th className="py-3.5 px-4 pl-6">Produk &amp; Merek</th>
-                    <th className="py-3.5 px-4">Kategori &amp; Subkategori</th>
-                    <th className="py-3.5 px-4">Varian &amp; Rentang Harga</th>
-                    <th className="py-3.5 px-4">Total Stok</th>
-                    <th className="py-3.5 px-4">Garansi Toko</th>
-                    <th className="py-3.5 px-4">Status</th>
-                    <th className="py-3.5 px-4 pr-6 text-right">Aksi</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100">
-                  {filteredProducts.map((p) => {
-                    const resolvedCategoryName =
-                      p.categoryName ||
-                      categories.find((c) => c.id === p.categoryId)?.name ||
-                      p.categoryId ||
-                      "Kategori Produk";
-                    const resolvedSubcategoryName =
-                      p.subcategoryName ||
-                      subcategories.find((s) => s.id === p.subcategoryId)?.name;
-                    const thumbUrl = p.primary_image_url || getProductMediaUrl(p.media);
-                    const brandDisplay = p.brandName || (p as any).brand;
+        {/* Product DataTable (Sticky Header, Row Limit, Pagination) */}
+        <DataTable<ApiProduct>
+          data={filteredProducts}
+          rowKey={(p) => p.productId}
+          isLoading={loading}
+          emptyTitle={
+            statusFilter === "ALL"
+              ? "Belum ada produk terdaftar"
+              : statusFilter === "ACTIVE"
+              ? "Tidak ada produk aktif saat ini"
+              : statusFilter === "DRAFT"
+              ? "Tidak ada produk berstatus draf"
+              : "Tidak ada produk nonaktif atau diarsipkan"
+          }
+          emptyDescription={
+            statusFilter === "ALL"
+              ? 'Klik "Tambah Produk Baru" untuk mendaftarkan suku cadang ke katalog toko.'
+              : "Ubah filter status atau pencarian untuk menampilkan katalog produk Anda."
+          }
+          columns={[
+            {
+              key: "product",
+              header: "Produk & Merek",
+              render: (p) => {
+                const thumbUrl = p.primary_image_url || getProductMediaUrl(p.media);
+                const brandDisplay = p.brandName || (p as any).brand;
+                const generalCount = Array.isArray(p.media)
+                  ? p.media.filter((m: any) => typeof m !== "string" && (m.scope === "GENERAL" || (!m.variantId && !m.variant_id && m.scope !== "VARIANT"))).length
+                  : p.primary_image_url ? 1 : 0;
+                const variantCount = Array.isArray(p.media)
+                  ? p.media.filter((m: any) => typeof m !== "string" && (m.scope === "VARIANT" || m.variantId || m.variant_id)).length
+                  : (p.variants ? p.variants.reduce((acc, v) => acc + (v.media?.length || 0), 0) : 0);
 
-                    const generalCount = Array.isArray(p.media)
-                      ? p.media.filter((m: any) => typeof m !== "string" && (m.scope === "GENERAL" || (!m.variantId && !m.variant_id && m.scope !== "VARIANT"))).length
-                      : p.primary_image_url ? 1 : 0;
-
-                    const variantCount = Array.isArray(p.media)
-                      ? p.media.filter((m: any) => typeof m !== "string" && (m.scope === "VARIANT" || m.variantId || m.variant_id)).length
-                      : (p.variants ? p.variants.reduce((acc, v) => acc + (v.media?.length || 0), 0) : 0);
-
-                    return (
-                      <tr key={p.productId} className="hover:bg-slate-50/60 transition group">
-                        <td className="py-3.5 px-4 pl-6">
-                          <div className="flex items-center gap-3">
-                            <div className="relative w-12 h-12 rounded-2xl bg-slate-100 border border-slate-200/90 overflow-hidden flex items-center justify-center shrink-0 shadow-2xs group-hover:border-[#0F4C81]/30 transition">
-                              {thumbUrl ? (
-                                <img
-                                  src={thumbUrl}
-                                  alt={p.name}
-                                  className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
-                                />
-                              ) : (
-                                <Package size={22} className="text-slate-400" />
-                              )}
-                            </div>
-                            <div className="space-y-1 min-w-0">
-                              <div className="font-bold text-slate-900 leading-snug line-clamp-1">{p.name}</div>
-                              <div className="flex items-center gap-1.5 mt-0.5 flex-wrap">
-                                {brandDisplay ? (
-                                  <span className="inline-flex items-center gap-1 px-1.5 py-0.2 rounded text-[10px] font-bold bg-sky-50 text-[#0F4C81] border border-sky-100">
-                                    Merek: {brandDisplay}
-                                  </span>
-                                ) : (
-                                  <span className="text-[10px] text-slate-400 italic">
-                                    OEM
-                                  </span>
-                                )}
-                                {/* Media Count Badges */}
-                                {generalCount > 0 ? (
-                                  <span className="inline-flex items-center gap-1 px-1.5 py-0.2 rounded-full text-[9px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">
-                                    <ImageIcon size={10} weight="fill" /> {generalCount} Umum
-                                  </span>
-                                ) : (
-                                  <span className="inline-flex items-center gap-1 px-1.5 py-0.2 rounded-full text-[9px] font-bold bg-amber-50 text-amber-700 border border-amber-200">
-                                    <WarningCircle size={10} weight="fill" /> Butuh Foto Umum
-                                  </span>
-                                )}
-                                {variantCount > 0 && (
-                                  <span className="inline-flex items-center gap-1 px-1.5 py-0.2 rounded-full text-[9px] font-bold bg-purple-50 text-purple-700 border border-purple-200">
-                                    {variantCount} Varian
-                                  </span>
-                                )}
-                                <span className="text-[10px] font-mono text-slate-400">
-                                  ID: {p.productId.slice(0, 8)}...
-                                </span>
-                              </div>
-                            </div>
-                          </div>
-                        </td>
-                        <td className="py-3.5 px-4">
-                          <span className="px-2.5 py-0.5 rounded-full bg-slate-100 text-slate-700 font-semibold text-[10px] inline-block border border-slate-200/80">
-                            {resolvedCategoryName}
+                return (
+                  <div className="flex items-center gap-3 min-w-[230px]">
+                    <div className="relative w-11 h-11 rounded-xl bg-slate-100 border border-slate-200/90 overflow-hidden flex items-center justify-center shrink-0">
+                      {thumbUrl ? (
+                        <img src={thumbUrl} alt={p.name} className="w-full h-full object-cover" />
+                      ) : (
+                        <Package size={20} className="text-slate-400" />
+                      )}
+                    </div>
+                    <div className="space-y-1 min-w-0">
+                      <div className="font-bold text-slate-900 leading-snug line-clamp-1 text-xs">{p.name}</div>
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        {brandDisplay ? (
+                          <span className="inline-flex items-center px-1.5 py-0.2 rounded text-[10px] font-bold bg-sky-50 text-[#0F4C81] border border-sky-100">
+                            {brandDisplay}
                           </span>
-                          {resolvedSubcategoryName && (
-                            <div className="text-[10px] text-slate-500 font-medium mt-1 flex items-center gap-1">
-                              <Tag size={11} className="text-slate-400 shrink-0" />
-                              <span>{resolvedSubcategoryName}</span>
-                            </div>
-                          )}
-                        </td>
-                        <td className="py-3.5 px-4">
-                          <div className="font-bold text-[#0F4C81]">
-                            {p.priceRangeFormatted ||
-                              p.priceDisplay ||
-                              (p.minPrice !== undefined && p.maxPrice !== undefined && p.minPrice > 0
-                                ? p.minPrice !== p.maxPrice
-                                  ? `Rp${p.minPrice.toLocaleString("id-ID")} - Rp${p.maxPrice.toLocaleString("id-ID")}`
-                                  : `Rp${p.minPrice.toLocaleString("id-ID")}`
-                                : "Belum diatur")}
-                          </div>
-                          <div className="text-[10px] text-slate-400 mt-0.5">
-                            {p.variantCount || (p.variants ? p.variants.length : 0)} Varian Dikonfigurasi
-                          </div>
-                        </td>
-                        <td className="py-3.5 px-4">
-                          <span
-                            className={`font-bold text-xs ${
-                              (p.totalStock ?? 0) > 0 ? "text-emerald-700" : "text-rose-600"
-                            }`}
-                          >
-                            {p.totalStock ?? p.variants?.reduce((acc, v) => acc + (v.stock || 0), 0) ?? 0} Unit
+                        ) : (
+                          <span className="text-[10px] text-slate-400 italic">OEM</span>
+                        )}
+                        {generalCount > 0 ? (
+                          <span className="inline-flex items-center gap-1 px-1.5 py-0.2 rounded-full text-[9px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">
+                            <ImageIcon size={10} weight="fill" /> {generalCount} Foto
                           </span>
-                        </td>
-                        <td className="py-3.5 px-4 whitespace-nowrap">
-                          {(() => {
-                            let pol = p.warrantyPolicy || (p as any).warranty_policy;
-                            while (typeof pol === "string") {
-                              try {
-                                const parsed = JSON.parse(pol);
-                                if (parsed === pol) break;
-                                pol = parsed;
-                              } catch {
-                                break;
-                              }
-                            }
-                            const hasWar = Boolean(
-                              pol && (
-                                (pol.durationDays && pol.durationDays > 0) ||
-                                (pol.duration_days && pol.duration_days > 0) ||
-                                (pol.durationMonths && pol.durationMonths > 0) ||
-                                (pol.duration_months && pol.duration_months > 0) ||
-                                pol.presetId || pol.preset_id ||
-                                (pol.name && pol.name !== "Tanpa Garansi")
-                              )
-                            );
-                            if (!hasWar) {
-                              return (
-                                <span className="inline-flex items-center px-2.5 py-1 rounded-full text-slate-400 bg-slate-50 border border-slate-200 text-[10px] font-medium">
-                                  Tidak Ada Garansi Toko
-                                </span>
-                              );
-                            }
-                            const days = pol.durationDays || pol.duration_days || (pol.durationMonths ? pol.durationMonths * 30 : (pol.duration_months ? pol.duration_months * 30 : null));
-                            const name = pol.name || pol.presetName || pol.preset_name || "Garansi Toko";
-                            const label = days ? `${name} — ${days} Hari` : name;
-                            return (
-                              <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-emerald-50 text-emerald-800 border border-emerald-200 text-[10px] font-bold shadow-2xs">
-                                <ShieldCheck size={13} weight="fill" className="text-emerald-600 shrink-0" />
-                                <span>{label}</span>
-                              </span>
-                            );
-                          })()}
-                        </td>
-                        <td className="py-3.5 px-4">
-                          <Badge
-                            variant={
-                              p.status === "ACTIVE"
-                                ? "success"
-                                : p.status === "DRAFT"
-                                ? "warning"
-                                : "neutral"
-                            }
-                            size="sm"
-                          >
-                            {p.status === "ARCHIVED" ? "DIARSIPKAN" : p.status}
-                          </Badge>
-                        </td>
-                        <td className="py-3.5 px-4 pr-6 text-right whitespace-nowrap">
-                          <div className="inline-flex items-center justify-end gap-1.5">
-                            <button
-                              type="button"
-                              onClick={() => handleToggleStatus(p)}
-                              className={`h-7 px-2.5 rounded-lg text-xs font-semibold flex items-center gap-1 transition border cursor-pointer ${
-                                p.status === "ACTIVE"
-                                  ? "border-slate-200 text-slate-600 hover:text-rose-600 hover:bg-rose-50"
-                                  : "border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100"
-                              }`}
-                              title={
-                                p.status === "ACTIVE"
-                                  ? "Nonaktifkan tayang"
-                                  : p.status === "ARCHIVED"
-                                  ? "Aktifkan kembali produk dari arsip"
-                                  : "Aktifkan produk"
-                              }
-                            >
-                              <Power size={13} weight="bold" />
-                              <span>
-                                {p.status === "ACTIVE"
-                                  ? "Nonaktifkan"
-                                  : p.status === "ARCHIVED"
-                                  ? "Pulihkan"
-                                  : "Aktifkan"}
-                              </span>
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => handleOpenMediaModal(p)}
-                              className="h-7 px-2 rounded-lg text-xs font-semibold border border-slate-200 text-slate-700 bg-white hover:bg-sky-50 hover:border-sky-300 hover:text-[#0F4C81] flex items-center gap-1 transition shadow-2xs cursor-pointer"
-                              title="Kelola foto umum dan foto varian"
-                            >
-                              <ImageIcon size={13} weight="bold" />
-                              <span>Foto ({generalCount + variantCount})</span>
-                            </button>
-                            <button
-                              type="button"
-                              id={`edit-product-${p.productId}`}
-                              onClick={() => handleOpenEditModal(p)}
-                              className="h-7 px-2 rounded-lg text-xs font-semibold border border-slate-200 text-slate-700 bg-white hover:bg-slate-50 hover:text-[#0F4C81] flex items-center gap-1 transition shadow-2xs cursor-pointer"
-                              title="Ubah data produk"
-                            >
-                              <PencilSimple size={13} weight="bold" />
-                              <span>Edit</span>
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => handleOpenVariantModal(p)}
-                              className="h-7 px-2 rounded-lg text-xs font-semibold border border-slate-200 text-slate-700 bg-white hover:bg-slate-50 hover:text-[#0F4C81] flex items-center gap-1 transition shadow-2xs cursor-pointer"
-                              title="Kelola varian produk"
-                            >
-                              <Stack size={13} weight="bold" />
-                              <span>Varian</span>
-                            </button>
-                            {p.status !== "ARCHIVED" && (
-                              <button
-                                type="button"
-                                onClick={() => handlePromptDelete(p)}
-                                className="h-7 px-2 rounded-lg text-xs font-semibold border border-slate-200 text-slate-400 hover:text-rose-600 hover:border-rose-200 hover:bg-rose-50 flex items-center justify-center transition cursor-pointer"
-                                title="Hapus produk dari etalase"
-                              >
-                                <Trash size={13} weight="bold" />
-                              </button>
-                            )}
-                          </div>
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
-          )}
-        </div>
+                        ) : (
+                          <span className="inline-flex items-center gap-1 px-1.5 py-0.2 rounded-full text-[9px] font-bold bg-amber-50 text-amber-700 border border-amber-200">
+                            <WarningCircle size={10} weight="fill" /> Butuh Foto
+                          </span>
+                        )}
+                        {variantCount > 0 && (
+                          <span className="inline-flex items-center px-1.5 py-0.2 rounded-full text-[9px] font-bold bg-purple-50 text-purple-700 border border-purple-200">
+                            {variantCount} Varian
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                );
+              },
+            },
+            {
+              key: "category",
+              header: "Kategori & Subkategori",
+              render: (p) => {
+                const resolvedCategoryName = p.categoryName || categories.find((c) => c.id === p.categoryId)?.name || p.categoryId || "Kategori Produk";
+                const resolvedSubcategoryName = p.subcategoryName || subcategories.find((s) => s.id === p.subcategoryId)?.name;
+                return (
+                  <div className="space-y-1">
+                    <span className="px-2 py-0.5 rounded-full bg-slate-100 text-slate-700 font-semibold text-[10px] inline-block border border-slate-200/80">
+                      {resolvedCategoryName}
+                    </span>
+                    {resolvedSubcategoryName && (
+                      <div className="text-[10px] text-slate-500 font-medium flex items-center gap-1">
+                        <Tag size={11} className="text-slate-400 shrink-0" />
+                        <span>{resolvedSubcategoryName}</span>
+                      </div>
+                    )}
+                  </div>
+                );
+              },
+            },
+            {
+              key: "price",
+              header: "Varian & Harga",
+              render: (p) => (
+                <div>
+                  <div className="font-bold text-[#0F4C81] text-xs">
+                    {p.priceRangeFormatted ||
+                      p.priceDisplay ||
+                      (p.minPrice !== undefined && p.maxPrice !== undefined && p.minPrice > 0
+                        ? p.minPrice !== p.maxPrice
+                          ? `Rp${p.minPrice.toLocaleString("id-ID")} - Rp${p.maxPrice.toLocaleString("id-ID")}`
+                          : `Rp${p.minPrice.toLocaleString("id-ID")}`
+                        : "Belum diatur")}
+                  </div>
+                  <div className="text-[10px] text-slate-500 mt-0.5">
+                    {p.variantCount || (p.variants ? p.variants.length : 0)} Varian
+                  </div>
+                </div>
+              ),
+            },
+            {
+              key: "stock",
+              header: "Sisa Stok",
+              align: "center",
+              render: (p) => {
+                const stockVal = p.totalStock ?? p.variants?.reduce((acc, v) => acc + (v.stock || 0), 0) ?? 0;
+                return (
+                  <span className={`font-mono font-bold text-xs ${stockVal > 5 ? "text-emerald-700" : stockVal > 0 ? "text-amber-700" : "text-rose-600"}`}>
+                    {stockVal} unit
+                  </span>
+                );
+              },
+            },
+            {
+              key: "sold",
+              header: "Terjual",
+              align: "center",
+              render: (p) => (
+                <span className="font-mono font-bold text-xs text-slate-800">
+                  {p.totalSold ?? 0} unit
+                </span>
+              ),
+            },
+            {
+              key: "warranty",
+              header: "Garansi Toko",
+              render: (p) => {
+                let pol = p.warrantyPolicy || (p as any).warranty_policy;
+                while (typeof pol === "string") {
+                  try {
+                    const parsed = JSON.parse(pol);
+                    if (parsed === pol) break;
+                    pol = parsed;
+                  } catch {
+                    break;
+                  }
+                }
+                const hasWar = Boolean(
+                  pol && (
+                    (pol.durationDays && pol.durationDays > 0) ||
+                    (pol.duration_days && pol.duration_days > 0) ||
+                    (pol.durationMonths && pol.durationMonths > 0) ||
+                    (pol.duration_months && pol.duration_months > 0) ||
+                    pol.presetId || pol.preset_id ||
+                    (pol.name && pol.name !== "Tanpa Garansi")
+                  )
+                );
+                if (!hasWar) {
+                  return (
+                    <span className="inline-flex items-center px-2 py-0.5 rounded-full text-slate-500 bg-slate-50 border border-slate-200 text-[10px] font-medium">
+                      Tanpa Garansi
+                    </span>
+                  );
+                }
+                const days = pol.durationDays || pol.duration_days || (pol.durationMonths ? pol.durationMonths * 30 : (pol.duration_months ? pol.duration_months * 30 : null));
+                const name = pol.name || pol.presetName || pol.preset_name || "Garansi Toko";
+                const label = days ? `${name} (${days} Hari)` : name;
+                return (
+                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-800 border border-emerald-200 text-[10px] font-bold whitespace-nowrap">
+                    <ShieldCheck size={12} weight="fill" className="text-emerald-600 shrink-0" />
+                    <span>{label}</span>
+                  </span>
+                );
+              },
+            },
+            {
+              key: "status",
+              header: "Status",
+              align: "center",
+              render: (p) => (
+                <Badge
+                  variant={p.status === "ACTIVE" ? "success" : p.status === "DRAFT" ? "warning" : "neutral"}
+                  size="sm"
+                >
+                  {p.status === "ARCHIVED" ? "DIARSIPKAN" : p.status === "DRAFT" ? "DRAF" : p.status === "ACTIVE" ? "AKTIF" : "NONAKTIF"}
+                </Badge>
+              ),
+            },
+            {
+              key: "actions",
+              header: "Aksi",
+              align: "right",
+              render: (p) => {
+                const generalCount = Array.isArray(p.media)
+                  ? p.media.filter((m: any) => typeof m !== "string" && (m.scope === "GENERAL" || (!m.variantId && !m.variant_id && m.scope !== "VARIANT"))).length
+                  : p.primary_image_url ? 1 : 0;
+                const variantCount = Array.isArray(p.media)
+                  ? p.media.filter((m: any) => typeof m !== "string" && (m.scope === "VARIANT" || m.variantId || m.variant_id)).length
+                  : (p.variants ? p.variants.reduce((acc, v) => acc + (v.media?.length || 0), 0) : 0);
+
+                return (
+                  <div className="inline-flex items-center justify-end gap-1.5 whitespace-nowrap">
+                    <button
+                      type="button"
+                      onClick={() => handleToggleStatus(p)}
+                      className={`h-7 px-2 rounded-lg text-[11px] font-semibold flex items-center gap-1 transition border cursor-pointer ${
+                        p.status === "ACTIVE"
+                          ? "border-slate-200 text-slate-600 hover:text-rose-600 hover:bg-rose-50"
+                          : "border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100"
+                      }`}
+                    >
+                      <Power size={12} weight="bold" />
+                      <span>{p.status === "ACTIVE" ? "Nonaktifkan" : p.status === "ARCHIVED" ? "Pulihkan" : "Aktifkan"}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleOpenMediaModal(p)}
+                      className="h-7 px-2 rounded-lg text-[11px] font-semibold border border-slate-200 text-slate-700 bg-white hover:bg-sky-50 hover:border-sky-300 hover:text-[#0F4C81] flex items-center gap-1 transition cursor-pointer"
+                    >
+                      <ImageIcon size={12} weight="bold" />
+                      <span>Foto ({generalCount + variantCount})</span>
+                    </button>
+                    <button
+                      type="button"
+                      id={`edit-product-${p.productId}`}
+                      onClick={() => handleOpenEditModal(p)}
+                      className="h-7 px-2 rounded-lg text-[11px] font-semibold border border-slate-200 text-slate-700 bg-white hover:bg-slate-50 hover:text-[#0F4C81] flex items-center gap-1 transition cursor-pointer"
+                    >
+                      <PencilSimple size={12} weight="bold" />
+                      <span>Edit</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleOpenVariantModal(p)}
+                      className="h-7 px-2 rounded-lg text-[11px] font-semibold border border-slate-200 text-slate-700 bg-white hover:bg-slate-50 hover:text-[#0F4C81] flex items-center gap-1 transition cursor-pointer"
+                    >
+                      <Stack size={12} weight="bold" />
+                      <span>Varian</span>
+                    </button>
+                    {p.status !== "ARCHIVED" && (
+                      <button
+                        type="button"
+                        onClick={() => handlePromptDelete(p)}
+                        className="h-7 px-2 rounded-lg text-[11px] font-semibold border border-slate-200 text-slate-400 hover:text-rose-600 hover:border-rose-200 hover:bg-rose-50 flex items-center justify-center transition cursor-pointer"
+                        title="Arsipkan produk"
+                      >
+                        <Trash size={12} weight="bold" />
+                      </button>
+                    )}
+                  </div>
+                );
+              },
+            },
+          ] as DataTableColumn<ApiProduct>[]}
+        />
       </div>
 
       {/* Add Product Modal */}
@@ -2151,15 +2158,10 @@ function MerchantProductsContent() {
                               />
                             </div>
                             <div>
-                              <label className="block text-[10px] font-bold text-slate-600 mb-0.5">Stok Unit</label>
-                              <input
-                                type="number"
-                                min={0}
-                                value={editVarStock}
-                                onChange={(e) => setEditVarStock(Number(e.target.value))}
-                                className="w-full text-xs p-2 bg-white border border-slate-200 rounded-lg"
-                                placeholder="Stok Unit"
-                              />
+                              <label className="block text-[10px] font-bold text-slate-600 mb-0.5">Stok Tersedia (Batch FIFO)</label>
+                              <div className="w-full text-xs p-2 bg-slate-100 border border-slate-200 rounded-lg font-mono font-bold text-slate-700">
+                                {editVarStock} unit (kelola di Manajemen Stok)
+                              </div>
                             </div>
                           </div>
                           <div className="flex items-center justify-end gap-2 pt-1">

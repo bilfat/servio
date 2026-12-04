@@ -17,6 +17,7 @@ import { useMerchantOperations } from "@/features/merchant/useMerchantOperations
 import { MerchantSettlement, MerchantSettlementStatus } from "@/types/domain";
 import { Button } from "@/components/ui/Button";
 import { Badge } from "@/components/ui/Badge";
+import { DataTable, DataTableColumn } from "@/components/ui/DataTable";
 import { Modal } from "@/components/ui/Modal";
 import { Toast } from "@/components/feedback/Toast";
 
@@ -66,7 +67,7 @@ function MerchantSettlementContent() {
                   <Bank size={22} weight="bold" />
                 </span>
                 <h1 className="text-xl font-bold text-slate-900 font-heading">
-                  Pencairan Saldo & Settlement Toko
+                  Pencairan &amp; Saldo Penjualan Toko
                 </h1>
               </div>
               <p className="text-xs text-slate-500 mt-1">
@@ -136,80 +137,79 @@ function MerchantSettlementContent() {
           </div>
         </div>
 
-        {/* Settlement Cycle History */}
-        <div className="bg-white rounded-2xl border border-slate-200/80 shadow-sm overflow-hidden">
-          <div className="p-4 border-b border-slate-100 flex items-center justify-between">
-            <h2 className="text-sm font-bold text-slate-900 font-heading">
-              Riwayat Siklus Settlement Mingguan
-            </h2>
-            <span className="text-xs text-slate-400">Komisi platform 5% dari penjualan kotor</span>
-          </div>
-
-          <div className="overflow-x-auto">
-            <table className="w-full text-left border-collapse">
-              <thead>
-                <tr className="bg-slate-50/80 border-b border-slate-200/80 text-[11px] font-semibold text-slate-500 uppercase tracking-wider">
-                  <th className="py-3 px-4">No. Siklus / Periode</th>
-                  <th className="py-3 px-4 text-center">Jumlah Transaksi</th>
-                  <th className="py-3 px-4 text-right">Penjualan Kotor</th>
-                  <th className="py-3 px-4 text-right">Fee Servio (5%)</th>
-                  <th className="py-3 px-4 text-right">Transfer Bersih (Net)</th>
-                  <th className="py-3 px-4 text-center">Status Pencairan</th>
-                  <th className="py-3 px-4 text-right">Aksi</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100 text-xs">
-                {settlements.map((set) => (
-                  <tr
-                    key={set.id}
-                    className="hover:bg-slate-50/60 transition-colors group"
-                  >
-                    <td className="py-3.5 px-4 whitespace-nowrap">
-                      <div className="font-mono font-bold text-slate-900 group-hover:text-primary transition-colors">
-                        {set.cycleNumber}
-                      </div>
-                      <div className="text-[10px] text-slate-400 mt-0.5">
-                        {set.periodStart} – {set.periodEnd}
-                      </div>
-                    </td>
-
-                    <td className="py-3.5 px-4 text-center font-mono font-semibold text-slate-700 whitespace-nowrap">
-                      {set.transactionCount} Pesanan
-                    </td>
-
-                    <td className="py-3.5 px-4 text-right font-mono text-slate-700 whitespace-nowrap">
-                      Rp {set.grossSales.toLocaleString("id-ID")}
-                    </td>
-
-                    <td className="py-3.5 px-4 text-right font-mono text-rose-600 whitespace-nowrap">
-                      - Rp {set.platformDeduction.toLocaleString("id-ID")}
-                    </td>
-
-                    <td className="py-3.5 px-4 text-right font-mono font-bold text-emerald-700 whitespace-nowrap">
-                      Rp {set.netAmount.toLocaleString("id-ID")}
-                    </td>
-
-                    <td className="py-3.5 px-4 text-center whitespace-nowrap">
-                      {getSettlementBadge(set.status)}
-                    </td>
-
-                    <td className="py-3.5 px-4 text-right whitespace-nowrap">
-                      <Button
-                        variant="outline"
-                        size="sm"
-                        onClick={() => setSelectedSettlement(set)}
-                        className="flex items-center gap-1 text-xs"
-                      >
-                        <Eye size={14} />
-                        <span>Rincian</span>
-                      </Button>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        </div>
+        {/* Pencairan Cycle History DataTable */}
+        <DataTable<MerchantSettlement>
+          data={settlements}
+          rowKey={(set) => set.id}
+          toolbarLeft={
+            <div>
+              <h2 className="text-sm font-bold text-slate-900 font-heading">
+                Riwayat Siklus Pencairan Mingguan
+              </h2>
+              <p className="text-[11px] text-slate-500">Biaya platform 5% dari penjualan kotor</p>
+            </div>
+          }
+          emptyTitle="Belum Ada Riwayat Pencairan"
+          emptyDescription="Siklus pencairan mingguan toko akan muncul di sini."
+          columns={[
+            {
+              key: "cycle",
+              header: "No. Siklus / Periode",
+              render: (set) => (
+                <div>
+                  <div className="font-mono font-bold text-slate-900 text-xs">{set.cycleNumber}</div>
+                  <div className="text-[10px] text-slate-500 mt-0.5">{set.periodStart} - {set.periodEnd}</div>
+                </div>
+              ),
+            },
+            {
+              key: "count",
+              header: "Jumlah Transaksi",
+              align: "center",
+              render: (set) => <span className="font-mono font-semibold text-xs text-slate-700">{set.transactionCount} Pesanan</span>,
+            },
+            {
+              key: "gross",
+              header: "Penjualan Kotor",
+              align: "right",
+              render: (set) => <span className="font-mono text-xs text-slate-700">Rp {set.grossSales.toLocaleString("id-ID")}</span>,
+            },
+            {
+              key: "fee",
+              header: "Biaya Platform (5%)",
+              align: "right",
+              render: (set) => <span className="font-mono text-xs text-rose-600">- Rp {set.platformDeduction.toLocaleString("id-ID")}</span>,
+            },
+            {
+              key: "net",
+              header: "Transfer Bersih",
+              align: "right",
+              render: (set) => <span className="font-mono font-bold text-xs text-emerald-700">Rp {set.netAmount.toLocaleString("id-ID")}</span>,
+            },
+            {
+              key: "status",
+              header: "Status Pencairan",
+              align: "center",
+              render: (set) => getSettlementBadge(set.status),
+            },
+            {
+              key: "actions",
+              header: "Aksi",
+              align: "right",
+              render: (set) => (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => setSelectedSettlement(set)}
+                  className="inline-flex items-center gap-1 text-xs"
+                >
+                  <Eye size={14} />
+                  <span>Rincian</span>
+                </Button>
+              ),
+            },
+          ] as DataTableColumn<MerchantSettlement>[]}
+        />
       </div>
 
       {/* Settlement Detail Modal */}

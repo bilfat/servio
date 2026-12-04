@@ -3,6 +3,7 @@
 use App\Http\Controllers\HealthController;
 use App\Http\Controllers\MerchantMediaController;
 use App\Http\Controllers\MerchantProductController;
+use App\Http\Controllers\MerchantStockController;
 use App\Http\Controllers\MerchantVariantController;
 use App\Http\Controllers\ProductCatalogController;
 use App\Http\Controllers\ProductGovernanceController;
@@ -79,6 +80,18 @@ Route::prefix('v1')->group(function () {
     // M13: Delete product media
     Route::delete('/merchant/products/{id}/media/{media_id}', [MerchantMediaController::class, 'destroy'])
         ->middleware(['product.auth:required', 'product.perm:product.media.manage', 'product.idempotency']);
+
+    // S01-S05: Merchant Stock Batch & FIFO Movements Management
+    Route::get('/merchant/stocks/summary', [MerchantStockController::class, 'summary'])
+        ->middleware(['product.auth:required', 'product.perm:product.own.read']);
+    Route::get('/merchant/stocks/batches', [MerchantStockController::class, 'batches'])
+        ->middleware(['product.auth:required', 'product.perm:product.own.read']);
+    Route::post('/merchant/stocks/batches', [MerchantStockController::class, 'storeBatch'])
+        ->middleware(['product.auth:required', 'product.perm:product.variant.manage', 'product.idempotency']);
+    Route::post('/merchant/stocks/batches/{batch_id}/adjust', [MerchantStockController::class, 'adjustBatch'])
+        ->middleware(['product.auth:required', 'product.perm:product.variant.manage', 'product.idempotency']);
+    Route::get('/merchant/stocks/movements', [MerchantStockController::class, 'movements'])
+        ->middleware(['product.auth:required', 'product.perm:product.own.read']);
 
     // G01: List products for governance
     Route::get('/governance/products', [ProductGovernanceController::class, 'index'])

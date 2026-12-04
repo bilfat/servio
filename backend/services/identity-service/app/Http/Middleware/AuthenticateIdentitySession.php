@@ -67,9 +67,14 @@ class AuthenticateIdentitySession
         }
 
         if ($user->status === 'SUSPENDED') {
+            $user->restoreExpiredSuspensionIfApplicable();
+            $user->refresh();
+        }
+
+        if ($user->status === 'SUSPENDED') {
             return ApiResponse::error(
                 'IDENTITY_ACCOUNT_SUSPENDED',
-                'Akun Anda sedang ditangguhkan. Hubungi tim dukungan untuk informasi lebih lanjut.',
+                $user->suspensionMessage(),
                 403
             );
         }

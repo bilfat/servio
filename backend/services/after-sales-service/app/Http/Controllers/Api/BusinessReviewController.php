@@ -23,7 +23,10 @@ class BusinessReviewController
         $actor = $request->attributes->get('actor');
 
         $perPage = (int) $request->query('per_page', 15);
-        $paginator = $this->reviewService->listBusinessReviewInbox($actor->organizationId, $perPage);
+        $targetType = $request->query('target_type') ? (string) $request->query('target_type') : null;
+        $unrepliedOnly = filter_var($request->query('unreplied_only', false), FILTER_VALIDATE_BOOLEAN);
+
+        $paginator = $this->reviewService->listBusinessReviewInbox($actor->organizationId, $perPage, $targetType, $unrepliedOnly);
         $summary = $this->reviewService->getBusinessReviewSummary($actor->organizationId, $actor->organizationType);
 
         return ApiResponse::success($paginator->items(), 200, [

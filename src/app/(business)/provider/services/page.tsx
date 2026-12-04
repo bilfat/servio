@@ -1,13 +1,26 @@
 "use client";
 
-import React, { useState, useMemo, useEffect, useRef } from "react";
+import React, { Suspense, useState, useMemo, useEffect, useRef } from "react";
 import Link from "next/link";
+import { useSearchParams, useRouter } from "next/navigation";
 import { useDomainRepository } from "@/lib/repository/domainRepository";
 import { useActiveRole } from "@/context/RoleContext";
 import { PageHeader } from "@/components/layout/PageHeader";
 import { Button } from "@/components/ui/Button";
 import { Modal } from "@/components/ui/Modal";
-import { providerServiceApi, providerWarrantyApi, taxonomyApi, serviceDefinitionApi, ApiProviderMasterService, OFFICIAL_CITIES } from "@/lib/servioApi";
+import { DataTable, DataTableColumn } from "@/components/ui/DataTable";
+import { ServicePerformanceTab } from "@/components/provider/ServicePerformanceTab";
+import { TaxonomyRequestTab } from "@/components/provider/TaxonomyRequestTab";
+import {
+  providerServiceApi,
+  providerWarrantyApi,
+  taxonomyApi,
+  serviceDefinitionApi,
+  normalizeServiceName,
+  sanitizeServiceDisplayName,
+  ApiProviderMasterService,
+  OFFICIAL_CITIES,
+} from "@/lib/servioApi";
 import { useAfterSales } from "@/features/afterSales/useAfterSales";
 import {
   Wrench,
@@ -49,6 +62,7 @@ import {
   ArrowsClockwise,
   XCircle,
   ArrowSquareOut,
+  Lock,
 } from "@phosphor-icons/react";
 import { ProviderMasterService, ProviderServiceMethod } from "@/types/domain";
 
@@ -85,12 +99,27 @@ function getCategoryIcon(catId: string, catName?: string) {
   return Folder;
 }
 
-export default function ProviderServiceOfferingsPage() {
+function ProviderServiceOfferingsContent() {
+  const router = useRouter();
+  const searchParams = useSearchParams();
   const repo = useDomainRepository();
   const { user } = useActiveRole();
 
   const currentProviderId = user.id || "usr-prov-001";
   const currentProviderName = user.organizationName || user.name || "PT Servio Mandiri Teknik";
+
+  const [pageTab, setPageTab] = useState<"katalog" | "performa" | "usulan">(() => {
+    const t = searchParams.get("tab");
+    if (t === "performa") return "performa";
+    if (t === "usulan" || t === "taxonomy") return "usulan";
+    return "katalog";
+  });
+
+  useEffect(() => {
+    const t = searchParams.get("tab");
+    if (t === "performa") setPageTab("performa");
+    else if (t === "usulan" || t === "taxonomy") setPageTab("usulan");
+  }, [searchParams]);
 
   const [searchQuery, setSearchQuery] = useState("");
   const [selectedCategoryFilter, setSelectedCategoryFilter] = useState<string>("ALL");
@@ -100,6 +129,9 @@ export default function ProviderServiceOfferingsPage() {
 
   // Canonical API State
   const [apiServices, setApiServices] = useState<ApiProviderMasterService[]>([]);
+  const [apiServiceDefinitions, setApiServiceDefinitions] = useState<
+    { id: string; code?: string; name: string; normalized_name: string; category_id: string; subcategory_id: string; description?: string; status: string }[]
+  >([]);
   const [apiCategories, setApiCategories] = useState<{ id: string; name: string; code?: string; status: string }[]>([]);
   const [apiSubcategories, setApiSubcategories] = useState<{ id: string; categoryId: string; categoryName?: string; name: string; code?: string; status: string }[]>([]);
   const [apiWarrantyDurations, setApiWarrantyDurations] = useState<{ id: string; durationDays: number; status: string }[]>([]);
@@ -160,8 +192,9 @@ export default function ProviderServiceOfferingsPage() {
     try {
       setIsLoadingServices(true);
       setAuthWarning(null);
-      const [svcRes, catRes, subRes, warRes] = await Promise.allSettled([
+      const [svcRes, defRes, catRes, subRes, warRes] = await Promise.allSettled([
         providerServiceApi.list(),
+        serviceDefinitionApi.list(),
         taxonomyApi.getCategories({ master: "JASA", status: "ACTIVE" }),
         taxonomyApi.getSubcategories({ master: "JASA", status: "ACTIVE" }),
         providerWarrantyApi.getSettings(),
@@ -175,6 +208,10 @@ export default function ProviderServiceOfferingsPage() {
           setAuthWarning("Sesi telah kadaluarsa atau Anda belum masuk sebagai akun Mitra Penyedia. Data pratinjau lokal digunakan.");
         }
         console.warn("Notice: Provider services API could not be loaded (using local preview):", err?.message || err);
+      }
+
+      if (defRes.status === "fulfilled" && Array.isArray(defRes.value?.data)) {
+        setApiServiceDefinitions(defRes.value.data);
       }
 
       if (catRes.status === "fulfilled" && Array.isArray(catRes.value?.data)) {
@@ -232,10 +269,26 @@ export default function ProviderServiceOfferingsPage() {
 
   // Add Service Modal Form State
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
+  const [serviceInputMode, setServiceInputMode] = useState<"SELECT_MASTER" | "CREATE_MASTER">("SELECT_MASTER");
+  const [selectedMasterDefId, setSelectedMasterDefId] = useState("");
+  const [masterSearchQuery, setMasterSearchQuery] = useState("");
+  const [masterFilterCatId, setMasterFilterCatId] = useState<string>("ALL");
   const [selectedCatId, setSelectedCatId] = useState("");
   const [selectedSubId, setSelectedSubId] = useState("");
   const [serviceName, setServiceName] = useState("");
   const [serviceDesc, setServiceDesc] = useState("");
+  const [availabilityState, setAvailabilityState] = useState<{
+    status: "idle" | "checking" | "available" | "duplicate";
+    normalizedName: string;
+    conflict: {
+      id: string;
+      name: string;
+      normalized_name: string;
+      category_id: string;
+      subcategory_id: string;
+      status: string;
+    } | null;
+  }>({ status: "idle", normalizedName: "", conflict: null });
   const [priceMin, setPriceMin] = useState<number>(75000);
   const [priceMax, setPriceMax] = useState<number>(150000);
   const [surveyFeeType, setSurveyFeeType] = useState<"FREE" | "PAID">("FREE");
@@ -654,15 +707,180 @@ export default function ProviderServiceOfferingsPage() {
     });
   }, [myServices, selectedCategoryFilter, selectedSubcategoryFilter, selectedStatusFilter, searchQuery]);
 
+  // Map active Master Service IDs already offered by this provider (non-archived)
+  const ownedDefinitionIds = useMemo(() => {
+    const set = new Set<string>();
+    myServices.forEach((s) => {
+      if (s.status !== "ARCHIVED") {
+        const id = s.serviceDefinitionId || (s as any).rawOffering?.service_definition_id;
+        if (id) set.add(String(id).toLowerCase());
+      }
+    });
+    return set;
+  }, [myServices]);
+
+  const resolvedMasterDefinitions = useMemo(() => {
+    return apiServiceDefinitions
+      .filter((d) => d.status === "ACTIVE")
+      .map((d) => {
+        const cat = apiCategories.find((c) => c.id?.toLowerCase() === d.category_id?.toLowerCase());
+        const sub = apiSubcategories.find((s) => s.id?.toLowerCase() === d.subcategory_id?.toLowerCase());
+        return {
+          ...d,
+          categoryName: cat?.name || "Kategori Jasa",
+          subcategoryName: sub?.name || "Subkategori Jasa",
+          isOwned: ownedDefinitionIds.has(String(d.id).toLowerCase()),
+        };
+      });
+  }, [apiServiceDefinitions, apiCategories, apiSubcategories, ownedDefinitionIds]);
+
+  const filteredMasterDefinitions = useMemo(() => {
+    const q = normalizeServiceName(masterSearchQuery);
+    return resolvedMasterDefinitions.filter((d) => {
+      const catMatch =
+        masterFilterCatId === "ALL" ||
+        d.category_id?.toLowerCase() === masterFilterCatId.toLowerCase();
+      if (!catMatch) return false;
+      if (!q) return true;
+      return (
+        d.normalized_name.includes(q) ||
+        d.name.toLowerCase().includes(q) ||
+        d.categoryName.toLowerCase().includes(q) ||
+        d.subcategoryName.toLowerCase().includes(q)
+      );
+    });
+  }, [resolvedMasterDefinitions, masterFilterCatId, masterSearchQuery]);
+
+  const selectedMasterDefinition = useMemo(() => {
+    if (!selectedMasterDefId) return null;
+    return resolvedMasterDefinitions.find((d) => d.id === selectedMasterDefId) || null;
+  }, [resolvedMasterDefinitions, selectedMasterDefId]);
+
+  const handleSelectMasterDefinition = (def: {
+    id: string;
+    name: string;
+    category_id: string;
+    subcategory_id: string;
+    description?: string;
+  }) => {
+    setSelectedMasterDefId(def.id);
+    setSelectedCatId(def.category_id);
+    setSelectedSubId(def.subcategory_id);
+    setServiceName(def.name);
+    if (!serviceDesc.trim() && def.description) {
+      setServiceDesc(def.description);
+    }
+  };
+
+  const handleSwitchToExistingMaster = (conflict: {
+    id: string;
+    name: string;
+    category_id: string;
+    subcategory_id: string;
+    description?: string;
+  }) => {
+    setServiceInputMode("SELECT_MASTER");
+    setMasterFilterCatId("ALL");
+    setMasterSearchQuery(conflict.name);
+    handleSelectMasterDefinition(conflict);
+  };
+
+  // Live global case-insensitive & whitespace-normalized uniqueness check when creating a new Master
+  useEffect(() => {
+    if (!isAddModalOpen || serviceInputMode !== "CREATE_MASTER") {
+      return;
+    }
+
+    const sanitized = sanitizeServiceDisplayName(serviceName);
+    const norm = normalizeServiceName(sanitized);
+
+    if (!norm) {
+      setAvailabilityState({ status: "idle", normalizedName: "", conflict: null });
+      return;
+    }
+
+    // Immediate local check across all loaded master definitions (any category/subcategory)
+    const localConflict = apiServiceDefinitions.find(
+      (d) => (d.normalized_name || normalizeServiceName(d.name)) === norm
+    );
+
+    if (localConflict) {
+      setAvailabilityState({
+        status: "duplicate",
+        normalizedName: norm,
+        conflict: {
+          id: localConflict.id,
+          name: localConflict.name,
+          normalized_name: localConflict.normalized_name || norm,
+          category_id: localConflict.category_id,
+          subcategory_id: localConflict.subcategory_id,
+          status: localConflict.status,
+        },
+      });
+      return;
+    }
+
+    setAvailabilityState((prev) => ({ ...prev, status: "checking", normalizedName: norm }));
+    let cancelled = false;
+    const timer = setTimeout(async () => {
+      try {
+        const res = await serviceDefinitionApi.checkAvailability(sanitized);
+        if (cancelled) return;
+        const payload = res?.data;
+        if (payload && !payload.available && payload.conflict) {
+          setAvailabilityState({
+            status: "duplicate",
+            normalizedName: payload.normalized_name || norm,
+            conflict: payload.conflict,
+          });
+        } else {
+          setAvailabilityState({
+            status: "available",
+            normalizedName: payload?.normalized_name || norm,
+            conflict: null,
+          });
+        }
+      } catch {
+        if (!cancelled) {
+          setAvailabilityState({
+            status: "available",
+            normalizedName: norm,
+            conflict: null,
+          });
+        }
+      }
+    }, 280);
+
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [isAddModalOpen, serviceInputMode, serviceName, apiServiceDefinitions]);
+
   const handleOpenAddModal = () => {
     const defaultCat = activeCategories[0]?.id || "";
-    setSelectedCatId(defaultCat);
-    const subcats = defaultCat
-      ? apiSubcategories.filter((s) => (s.categoryId === defaultCat || String(s.categoryId) === String(defaultCat)) && s.status === "ACTIVE")
-      : [];
-    setSelectedSubId(subcats[0]?.id || "");
-    setServiceName("");
-    setServiceDesc("");
+    const firstAvailableMaster = resolvedMasterDefinitions.find((d) => !d.isOwned);
+    setServiceInputMode(resolvedMasterDefinitions.length > 0 ? "SELECT_MASTER" : "CREATE_MASTER");
+    setMasterSearchQuery("");
+    setMasterFilterCatId("ALL");
+    setAvailabilityState({ status: "idle", normalizedName: "", conflict: null });
+
+    if (firstAvailableMaster) {
+      setSelectedMasterDefId(firstAvailableMaster.id);
+      setSelectedCatId(firstAvailableMaster.category_id);
+      setSelectedSubId(firstAvailableMaster.subcategory_id);
+      setServiceName(firstAvailableMaster.name);
+      setServiceDesc(firstAvailableMaster.description || "");
+    } else {
+      setSelectedMasterDefId("");
+      setSelectedCatId(defaultCat);
+      const subcats = defaultCat
+        ? apiSubcategories.filter((s) => (s.categoryId === defaultCat || String(s.categoryId) === String(defaultCat)) && s.status === "ACTIVE")
+        : [];
+      setSelectedSubId(subcats[0]?.id || "");
+      setServiceName("");
+      setServiceDesc("");
+    }
     setPriceMin(75000);
     setPriceMax(150000);
     setSurveyFeeType("FREE");
@@ -753,51 +971,104 @@ export default function ProviderServiceOfferingsPage() {
 
   const handleSaveNewService = async (e: React.FormEvent, status: "ACTIVE" | "DRAFT") => {
     e.preventDefault();
-    if (!selectedCatId || !selectedSubId || !serviceName.trim()) {
-      alert("Harap lengkapi kategori, subkategori, dan nama layanan service.");
+
+    if (serviceInputMode === "SELECT_MASTER" && !selectedMasterDefinition) {
+      showFeedback(
+        "Pilih Master Layanan",
+        "Silakan pilih salah satu layanan dari daftar Master Layanan, atau pindah ke tab Buat Nama Layanan Baru.",
+        "warning"
+      );
       return;
     }
 
+    if (serviceInputMode === "CREATE_MASTER") {
+      if (!selectedCatId || !selectedSubId || !sanitizeServiceDisplayName(serviceName)) {
+        showFeedback(
+          "Lengkapi Data Master Layanan",
+          "Untuk membuat layanan baru, kategori, subkategori, dan nama layanan wajib diisi.",
+          "warning"
+        );
+        return;
+      }
+      if (availabilityState.status === "duplicate" && availabilityState.conflict) {
+        showFeedback(
+          "Nama Layanan Sudah Ada di Master",
+          `Nama layanan "${availabilityState.conflict.name}" sudah terdaftar di Master Layanan global (pengecekan tidak membedakan huruf besar/kecil atau spasi). Gunakan layanan master yang sudah ada.`,
+          "warning"
+        );
+        return;
+      }
+    }
+
     if (status === "ACTIVE" && selectedPhotos.length === 0) {
-      alert("Untuk langsung mengaktifkan layanan (Simpan & Aktifkan), penawaran wajib memiliki minimal 1 foto portofolio utama. Silakan unggah minimal 1 foto portofolio, atau pilih tombol 'Simpan Draf'.");
+      showFeedback(
+        "Foto Portofolio Diperlukan",
+        "Untuk langsung mengaktifkan layanan, penawaran wajib memiliki minimal 1 foto portofolio utama. Silakan unggah minimal 1 foto atau pilih 'Simpan Draf'.",
+        "warning"
+      );
       return;
     }
 
     setIsSubmitting(true);
     try {
-      // Resolve canonical service definition id matching the selected subcategory
       let defId = "";
-      try {
-        const defRes = await serviceDefinitionApi.list({ subcategory_id: selectedSubId });
-        const list = Array.isArray(defRes.data) ? defRes.data : [];
-        if (list.length > 0) {
-          defId = list[0].id;
-        } else {
-          // Fallback: list all definitions and match by subcategory_id or category_id
-          const allDefs = await serviceDefinitionApi.list();
-          const allList = Array.isArray(allDefs.data) ? allDefs.data : [];
-          const matched = allList.find((d: any) => d.subcategory_id === selectedSubId) ||
-            allList.find((d: any) => d.category_id === selectedCatId);
-          if (matched) {
-            defId = matched.id;
-          }
+      let canonicalServiceName = "";
+
+      if (serviceInputMode === "SELECT_MASTER" && selectedMasterDefinition) {
+        if (selectedMasterDefinition.isOwned) {
+          showFeedback(
+            "Layanan Sudah Ditawarkan",
+            `Bengkel Anda sudah memiliki penawaran untuk "${selectedMasterDefinition.name}". Silakan ubah penawaran yang ada atau pilih Master Layanan lain.`,
+            "warning"
+          );
+          setIsSubmitting(false);
+          return;
         }
-      } catch (e) {
-        console.warn("Could not query definitions:", e);
+        defId = selectedMasterDefinition.id;
+        canonicalServiceName = selectedMasterDefinition.name;
+      } else {
+        // Create & immediately activate new global Master Service Definition
+        const cleanName = sanitizeServiceDisplayName(serviceName);
+        try {
+          const createdDefRes = await serviceDefinitionApi.providerCreate({
+            name: cleanName,
+            category_id: selectedCatId,
+            subcategory_id: selectedSubId,
+            description: serviceDesc.trim() || undefined,
+          });
+          const createdDef = createdDefRes?.data;
+          if (!createdDef?.id) {
+            throw new Error("Master layanan gagal didaftarkan.");
+          }
+          defId = createdDef.id;
+          canonicalServiceName = createdDef.name || cleanName;
+          setApiServiceDefinitions((prev) => [...prev, createdDef]);
+        } catch (defErr: any) {
+          const conflict = defErr?.errors?.conflict;
+          if (defErr?.status === 409 && conflict?.id) {
+            setAvailabilityState({
+              status: "duplicate",
+              normalizedName: conflict.normalized_name || normalizeServiceName(cleanName),
+              conflict,
+            });
+            showFeedback(
+              "Nama Layanan Sudah Ada di Master",
+              `Nama layanan "${conflict.name}" sudah terdaftar di Master Layanan global. Silakan klik "Gunakan Layanan Master Ini" pada form.`,
+              "warning"
+            );
+            setIsSubmitting(false);
+            return;
+          }
+          throw defErr;
+        }
       }
 
-      if (!defId) {
-        alert("Katalog layanan standar (service definition) untuk subkategori ini belum terdaftar di sistem. Silakan pilih subkategori lain atau hubungi admin.");
-        setIsSubmitting(false);
-        return;
-      }
-
-      // Check if provider already has an offering for this canonical service definition
-      const alreadyExists = myServices.some(
-        (s) => s.serviceDefinitionId === defId || (s.rawOffering && s.rawOffering.service_definition_id === defId)
-      );
-      if (alreadyExists) {
-        alert("Penyedia jasa Anda sudah memiliki penawaran layanan untuk subkategori ini. Silakan perbarui layanan yang sudah ada atau pilih subkategori lain.");
+      if (ownedDefinitionIds.has(defId.toLowerCase())) {
+        showFeedback(
+          "Duplikat Penawaran Layanan",
+          "Penyedia jasa Anda sudah memiliki penawaran untuk layanan master ini.",
+          "warning"
+        );
         setIsSubmitting(false);
         return;
       }
@@ -826,7 +1097,7 @@ export default function ProviderServiceOfferingsPage() {
 
       const created = await (providerServiceApi.create as any)({
         service_definition_id: defId,
-        display_name: serviceName.trim(),
+        display_name: canonicalServiceName || serviceName.trim(),
         description: serviceDesc.trim(),
         pricing: {
           model: Number(priceMin) === 0 && Number(priceMax) === 0 ? "FREE" : "RANGE",
@@ -888,7 +1159,7 @@ export default function ProviderServiceOfferingsPage() {
       setSelectedPhotos([]);
       setPhotoPreviews([]);
       setToastMessage(
-        `Layanan "${serviceName}" berhasil disimpan ke database (Survei: ${isSurveyPaid ? `Rp ${Number(surveyFee).toLocaleString("id-ID")}` : "Gratis Survei"})${selectedPhotos.length > 0 ? ` bersama ${selectedPhotos.length} foto` : ""}${status === "ACTIVE" ? " & langsung aktif (DEC04-01)" : " sebagai draf"}.`
+        `Layanan "${canonicalServiceName || serviceName}" berhasil disimpan ke database (Survei: ${isSurveyPaid ? `Rp ${Number(surveyFee).toLocaleString("id-ID")}` : "Gratis Survei"})${selectedPhotos.length > 0 ? ` bersama ${selectedPhotos.length} foto` : ""}${status === "ACTIVE" ? " & langsung aktif" : " sebagai draf"}.`
       );
       setTimeout(() => setToastMessage(null), 3500);
     } catch (err: unknown) {
@@ -954,11 +1225,10 @@ export default function ProviderServiceOfferingsPage() {
         durationDays: 0,
       };
 
-      // 1. Update basic info & pricing & duration & survey & warranty
+      // 1. Update offering details while preserving canonical Master Service naming across workshops
       const updateRes = await providerServiceApi.update(
         editingService.id,
         {
-          display_name: editName,
           description: editDesc,
           priceMin: editPriceMin,
           priceMax: editPriceMax,
@@ -1196,11 +1466,11 @@ export default function ProviderServiceOfferingsPage() {
 
       {/* Page Header */}
       <PageHeader
-        title="Katalog Layanan &amp; Penawaran Mitra"
-        description="Kelola master service yang ditawarkan bengkel Anda. Atur range harga penawaran, biaya survei, dan metode pelaksanaan servis."
+        title="Katalog &amp; Performa Layanan"
+        description="Kelola penawaran layanan bengkel, pantau statistik pemesanan serta penyelesaian diagnosis, atau ajukan kategori baru."
         breadcrumbs={[
           { label: "Mitra Bengkel", href: "/provider/dashboard" },
-          { label: "Katalog Layanan", href: "/provider/services" },
+          { label: "Katalog & Performa Layanan", href: "/provider/services" },
         ]}
         actions={
           <div className="flex items-center gap-2">
@@ -1216,7 +1486,7 @@ export default function ProviderServiceOfferingsPage() {
                 weight="bold"
                 className={isLoadingServices ? "animate-spin text-[#0F4C81]" : "text-slate-600"}
               />
-              <span>{isLoadingServices ? "Memuat..." : "Muat Ulang Data"}</span>
+              <span>{isLoadingServices ? "Memuat..." : "Segarkan Data"}</span>
             </button>
             <Button
               variant="primary"
@@ -1230,6 +1500,46 @@ export default function ProviderServiceOfferingsPage() {
           </div>
         }
       />
+
+      {/* 3 Consolidated Section Tabs */}
+      <div className="flex items-center gap-2 border-b border-slate-200 overflow-x-auto scrollbar-none">
+        {(
+          [
+            { id: "katalog", label: `Daftar Layanan (${totalAllServicesCount})` },
+            { id: "performa", label: "Performa & Pemesanan Layanan" },
+            { id: "usulan", label: "Usulan Kategori Baru" },
+          ] as const
+        ).map((tab) => (
+          <button
+            key={tab.id}
+            type="button"
+            onClick={() => {
+              setPageTab(tab.id);
+              router.replace(tab.id === "katalog" ? "/provider/services" : `/provider/services?tab=${tab.id}`);
+            }}
+            className={`px-4 py-2.5 text-xs font-bold border-b-2 transition whitespace-nowrap cursor-pointer ${
+              pageTab === tab.id
+                ? "border-[#0F4C81] text-[#0F4C81]"
+                : "border-transparent text-slate-500 hover:text-slate-900"
+            }`}
+          >
+            {tab.label}
+          </button>
+        ))}
+      </div>
+
+      {pageTab === "performa" ? (
+        <ServicePerformanceTab
+          onSelectServiceName={(name) => {
+            setSearchQuery(name);
+            setPageTab("katalog");
+            router.replace("/provider/services");
+          }}
+        />
+      ) : pageTab === "usulan" ? (
+        <TaxonomyRequestTab />
+      ) : (
+        <div className="space-y-5">
 
       {/* 3-Card Summary Stats (Banyak Kategori Diambil, Subkategori Diambil, Total Layanan Aktif) */}
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
@@ -1359,617 +1669,239 @@ export default function ProviderServiceOfferingsPage() {
         </div>
       )}
 
-      {/* Action and Search Bar with Status, Category, and Subcategory Filters */}
-      <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 bg-white p-4 rounded-2xl border border-slate-200/80 shadow-xs">
-        <div className="flex-1 relative">
-          <MagnifyingGlass size={16} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400" />
-          <input
-            type="text"
-            placeholder="Cari master service, subkategori, atau deskripsi..."
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-            className="w-full pl-9 pr-4 py-2 rounded-xl border border-slate-200 text-xs font-medium focus:outline-none focus:ring-2 focus:ring-primary/20 focus:border-primary"
-          />
-        </div>
-
-        <div className="flex items-center gap-2.5 flex-wrap">
-          {/* Kategori Filter (Only taken categories by provider) */}
-          <div className="flex items-center gap-1.5 text-xs text-slate-500 font-medium">
-            <Funnel size={15} />
-            <span>Kategori:</span>
-          </div>
-          <select
-            value={selectedCategoryFilter}
-            onChange={(e) => handleCategoryFilterChange(e.target.value)}
-            className="text-xs py-2 px-3 rounded-xl border border-slate-200 bg-white font-medium text-slate-700 focus:outline-none focus:ring-2 focus:ring-primary/20 focus:border-primary"
-          >
-            <option value="ALL">Semua Kategori ({takenCategories.length})</option>
-            {takenCategories.map((c) => (
-              <option key={c.id} value={c.id}>
-                {c.name}
-              </option>
-            ))}
-          </select>
-
-          {/* Subkategori Filter (Only taken subcategories by provider, cascading) */}
-          <select
-            value={selectedSubcategoryFilter}
-            onChange={(e) => setSelectedSubcategoryFilter(e.target.value)}
-            className="text-xs py-2 px-3 rounded-xl border border-slate-200 bg-white font-medium text-slate-700 focus:outline-none focus:ring-2 focus:ring-primary/20 focus:border-primary"
-          >
-            <option value="ALL">Semua Subkategori ({takenSubcategories.length})</option>
-            {takenSubcategories.map((sc) => (
-              <option key={sc.id} value={sc.id}>
-                {sc.name}
-              </option>
-            ))}
-          </select>
-
-          <select
-            value={selectedStatusFilter}
-            onChange={(e) => setSelectedStatusFilter(e.target.value)}
-            className="text-xs py-2 px-3 rounded-xl border border-slate-200 bg-white font-medium text-slate-700 focus:outline-none focus:ring-2 focus:ring-primary/20 focus:border-primary"
-          >
-            <option value="ALL">Semua Status ({totalAllServicesCount})</option>
-            <option value="ACTIVE">Aktif (Tayang) ({totalActiveServicesCount})</option>
-            <option value="INACTIVE">Nonaktif ({totalInactiveServicesCount})</option>
-            <option value="DRAFT">Draft ({totalDraftServicesCount})</option>
-            <option value="ARCHIVED">Arsip ({totalArchivedServicesCount})</option>
-          </select>
-
-          {/* View Mode Toggle: Table (Default) vs Grid */}
-          <div className="flex items-center bg-slate-100 p-0.5 rounded-xl border border-slate-200/80">
-            <button
-              type="button"
-              onClick={() => setViewMode("TABLE")}
-              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition ${viewMode === "TABLE"
-                ? "bg-white text-[#0F4C81] shadow-2xs"
-                : "text-slate-500 hover:text-slate-900"
-                }`}
-              title="Tampilan Tabel Analitik Lengkap"
-            >
-              <Table size={15} weight="bold" />
-              <span>Tabel</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setViewMode("GRID")}
-              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition ${viewMode === "GRID"
-                ? "bg-white text-[#0F4C81] shadow-2xs"
-                : "text-slate-500 hover:text-slate-900"
-                }`}
-              title="Tampilan Kartu Grid"
-            >
-              <SquaresFour size={15} weight="bold" />
-              <span>Kartu</span>
-            </button>
-          </div>
-
-          <Link
-            href="/provider/taxonomy-request"
-            className="px-3.5 py-2 rounded-xl border border-slate-200 text-slate-700 font-bold hover:bg-slate-50 text-xs transition"
-          >
-            Ajukan Subkategori
-          </Link>
-          <Button
-            variant="primary"
-            size="sm"
-            onClick={handleOpenAddModal}
-            className="flex items-center gap-1.5"
-          >
-            <Plus size={16} weight="bold" />
-            <span>Tambah Layanan</span>
-          </Button>
-        </div>
-      </div>
-
-      {/* Informational Banner: Jangkauan operasional diatur terpusat di Area & Cakupan Layanan */}
-      <div className="p-3.5 rounded-2xl bg-sky-50/80 border border-sky-200/90 flex items-center justify-between gap-3 text-xs mb-4">
-        <div className="flex items-center gap-2.5 text-sky-950">
-          <div className="w-8 h-8 rounded-xl bg-[#0F4C81] text-white flex items-center justify-center shrink-0">
-            <MapPin size={16} weight="fill" />
-          </div>
-          <div>
-            <span className="font-extrabold text-slate-900 block">Jangkauan Wilayah Layanan Terpusat</span>
-            <span className="text-slate-600 text-[11px]">
-              Cakupan operasional seluruh katalog layanan jasa mengikuti konfigurasi terpusat pada menu Area & Cakupan Layanan Provider.
-            </span>
-          </div>
-        </div>
-        <Link
-          href="/provider/service-area"
-          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white text-[#0F4C81] border border-sky-200 font-extrabold text-xs hover:bg-sky-100/70 transition shadow-2xs shrink-0"
-        >
-          <span>Atur Area Layanan</span>
-          <ArrowSquareOut size={13} weight="bold" />
-        </Link>
-      </div>
-
-      {/* Service Offerings Display: Table View (Default) vs Card View */}
-      {filteredServices.length === 0 ? (
-        <div className="bg-white rounded-3xl border border-slate-200/80 p-12 text-center shadow-xs space-y-3">
-          <div className="w-12 h-12 rounded-2xl bg-sky-50 text-[#0F4C81] flex items-center justify-center mx-auto">
-            <Wrench size={24} weight="duotone" />
-          </div>
-          <h3 className="text-base font-bold text-slate-900">Belum ada layanan penawaran</h3>
-          <p className="text-xs text-slate-500 max-w-sm mx-auto">
-            {selectedCategoryFilter !== "ALL"
-              ? "Belum ada layanan aktif pada kategori ini. Silakan tambahkan layanan baru atau pilih Semua Kategori."
-              : "Mulai tawarkan keahlian teknis bengkel Anda kepada konsumen dengan menambahkan master service pertama."}
-          </p>
-          <Button variant="primary" size="sm" onClick={handleOpenAddModal} className="mt-2">
-            Tambah Layanan Sekarang
-          </Button>
-        </div>
-      ) : viewMode === "TABLE" ? (
-        <div className="bg-white rounded-2xl border border-slate-200/80 shadow-xs overflow-hidden">
-          {/* Table Header Bar */}
-          <div className="px-5 py-3.5 bg-slate-50/70 border-b border-slate-200/80 flex items-center justify-between flex-wrap gap-2 text-xs">
-            <div className="flex items-center gap-2">
-              <span className="font-extrabold text-slate-900">Katalog Layanan & Penawaran Mitra</span>
-              <span className="px-2 py-0.5 rounded-full bg-sky-100 text-[#0F4C81] font-bold text-[11px]">
-                Menampilkan {filteredServices.length} dari {myServices.length} layanan
-              </span>
-            </div>
-
-          </div>
-
-          <div className="overflow-x-auto">
-            <table className="w-full text-left border-collapse text-xs">
-              <thead>
-                <tr className="bg-slate-50/90 text-slate-600 font-bold border-b border-slate-200/80 select-none text-[11px] uppercase tracking-wider">
-                  <th className="py-3 px-3 w-12 text-center">#</th>
-                  <th className="py-3 px-3 min-w-[240px]">Layanan & Canonical</th>
-                  <th className="py-3 px-3 min-w-[160px]">Kategori & Jasa</th>
-                  <th className="py-3 px-3 min-w-[160px]">Penetapan Harga</th>
-                  <th className="py-3 px-3 min-w-[125px]">Biaya Survei</th>
-                  <th className="py-3 px-3 min-w-[95px]">Durasi</th>
-                  <th className="py-3 px-3 min-w-[140px]">Garansi Layanan</th>
-                  <th className="py-3 px-3 min-w-[125px]">Status & Versi</th>
-                  <th className="py-3 px-3 min-w-[120px] text-right">Aksi</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100">
-                {filteredServices.map((service, idx) => {
-                  const CatIcon = getCategoryIcon(service.categoryId, service.categoryName);
-                  const isWarrantyOn = (service as any).warrantyConfig?.warrantyEnabled || repo.getServiceWarrantyConfig(service.id)?.warrantyEnabled;
-                  const isReady = service.availability !== "UNAVAILABLE";
-
-                  return (
-                    <tr
-                      key={service.id}
-                      className="hover:bg-sky-50/20 transition-colors group"
-                    >
-                      {/* 1. Number & ID */}
-                      <td className="py-3 px-3 text-center align-top">
-                        <span className="font-mono text-slate-400 font-bold text-[11px] block">
-                          {String(idx + 1).padStart(2, "0")}
-                        </span>
-                        <button
-                          type="button"
-                          onClick={() => handleCopy(service.id, service.id)}
-                          title={`Klik untuk salin UUID: ${service.id}`}
-                          className="mt-1 font-mono text-[9px] px-1.5 py-0.5 rounded bg-slate-100 hover:bg-slate-200 text-slate-600 transition inline-flex items-center gap-0.5"
-                        >
-                          {copiedField === service.id ? (
-                            <Check size={9} className="text-emerald-600" />
-                          ) : (
-                            <Copy size={9} />
-                          )}
-                          <span>{service.id.slice(0, 6)}...</span>
-                        </button>
-                      </td>
-
-                      {/* 2. Layanan & Canonical */}
-                      <td className="py-3 px-3 align-top">
-                        <div className="flex items-start gap-2.5">
-                          {service.thumbnailUrl ? (
-                            <img
-                              src={service.thumbnailUrl}
-                              alt={service.name}
-                              className="w-10 h-10 rounded-lg object-cover border border-slate-200 shrink-0 shadow-2xs"
-                            />
-                          ) : (
-                            <div className="w-10 h-10 rounded-lg bg-slate-100 border border-slate-200 flex items-center justify-center text-slate-400 shrink-0">
-                              <Images size={16} />
-                            </div>
-                          )}
-                          <div className="space-y-1 min-w-0">
-                            <p className="font-bold text-slate-900 text-xs leading-snug group-hover:text-[#0F4C81] transition-colors">
-                              {service.name}
-                            </p>
-                            <div className="flex items-center gap-1.5 flex-wrap">
-                              <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-sky-50 text-[#0F4C81] text-[10px] font-semibold border border-sky-200">
-                                <Folder size={10} weight="fill" />
-                                <span>{service.canonicalName || "Canonical Jasa"}</span>
-                              </span>
-                              {service.media && service.media.length > 0 && (
-                                <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 text-[9px] font-bold border border-emerald-200">
-                                  <Images size={9} weight="bold" />
-                                  <span>{service.media.length} Foto</span>
-                                </span>
-                              )}
-                            </div>
-                            {service.description && (
-                              <p className="text-[11px] text-slate-500 line-clamp-1 max-w-xs" title={service.description}>
-                                {service.description}
-                              </p>
-                            )}
-                          </div>
-                        </div>
-                      </td>
-
-                      {/* 3. Kategori & Subkategori */}
-                      <td className="py-3 px-3 align-top">
-                        <div className="space-y-1">
-                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-slate-100 text-slate-700 text-[10px] font-bold border border-slate-200/80">
-                            <CatIcon size={11} weight="duotone" />
-                            <span>{service.categoryName || "Kategori"}</span>
-                          </span>
-                          <p className="text-[11px] font-semibold text-slate-600">
-                            {service.subcategoryName || "Subkategori"}
-                          </p>
-                        </div>
-                      </td>
-
-                      {/* 4. Penetapan Harga */}
-                      <td className="py-3 px-3 align-top">
-                        <div className="space-y-0.5">
-                          <div className="flex items-center gap-1">
-                            <span className="px-1.5 py-0.2 rounded text-[9px] font-black uppercase bg-emerald-50 text-emerald-700 border border-emerald-200">
-                              {service.priceModel || "RANGE"}
-                            </span>
-                          </div>
-                          <p className="font-extrabold text-slate-900 text-xs whitespace-nowrap">
-                            Rp {Number(service.priceMin || 0).toLocaleString("id-ID")} – Rp {Number(service.priceMax || 0).toLocaleString("id-ID")}
-                          </p>
-                          <p className="text-[10px] text-slate-400 font-medium">Estimasi Konsumen</p>
-                        </div>
-                      </td>
-
-                      {/* 5. Biaya Survei */}
-                      <td className="py-3 px-3 align-top">
-                        <div className="space-y-1">
-                          {service.surveyFeeModel === "FREE" || Number(service.surveyFee || 0) === 0 ? (
-                            <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[10px] font-extrabold bg-emerald-50 text-emerald-700 border border-emerald-200 shadow-2xs whitespace-nowrap">
-                              <CheckCircle size={11} weight="fill" className="text-emerald-600 shrink-0" />
-                              Gratis Survei
-                            </span>
-                          ) : (
-                            <div className="space-y-0.5">
-                              <span className="inline-block px-1.5 py-0.2 rounded text-[9px] font-bold bg-sky-50 text-[#0F4C81] border border-sky-200">
-                                Berbayar
-                              </span>
-                              <p className="font-extrabold text-slate-800 text-xs whitespace-nowrap">
-                                Rp {Number(service.surveyFee || 0).toLocaleString("id-ID")}
-                              </p>
-                            </div>
-                          )}
-                          <p className="text-[10px] text-slate-400 font-medium">Sifat: Opsional</p>
-                        </div>
-                      </td>
-
-                      {/* 6. Durasi */}
-                      <td className="py-3 px-3 align-top">
-                        <div className="flex items-center gap-1 font-semibold text-slate-700 text-xs">
-                          <Clock size={13} className="text-slate-400 shrink-0" />
-                          <span>
-                            {service.durationMin || 1} - {service.durationMax || 2} {service.durationUnit === "DAY" ? "Hari" : service.durationUnit === "MINUTE" ? "Mnt" : "Jam"}
-                          </span>
-                        </div>
-                      </td>
-
-                      {/* Garansi */}
-                      <td className="py-3 px-3 align-top whitespace-nowrap">
-                        {(() => {
-                          const cfg = (service as any).warrantyConfig || (service as any).warranty_config || repo.getServiceWarrantyConfig(service.id);
-                          const isWarOn = Boolean(cfg?.warrantyEnabled ?? ((service as any).warrantyDays > 0));
-                          const days = cfg?.durationDays || cfg?.duration_days || (service as any).warrantyDays || 30;
-                          const name = cfg?.name || cfg?.presetName;
-                          if (!isWarOn) {
-                            return (
-                              <span className="inline-flex items-center px-2.5 py-1 rounded-full text-slate-400 bg-slate-50 border border-slate-200 text-[10px] font-medium">
-                                Tidak Ada Garansi Layanan
-                              </span>
-                            );
-                          }
-                          const label = name ? `${name} — ${days} Hari` : `Garansi — ${days} Hari`;
-                          return (
-                            <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-emerald-50 text-emerald-800 border border-emerald-200 text-[10px] font-bold shadow-2xs">
-                              <ShieldCheck size={13} weight="fill" className="text-emerald-600 shrink-0" />
-                              <span>{label}</span>
-                            </span>
-                          );
-                        })()}
-                      </td>
-
-                      {/* 9. Status & Versi */}
-                      <td className="py-3 px-3 align-top">
-                        <div className="space-y-1">
-                          <div className="flex items-center gap-1">
-                            <span
-                              className={`px-2 py-0.5 rounded-full text-[10px] font-bold border ${service.status === "ACTIVE"
-                                ? "bg-emerald-50 text-emerald-700 border-emerald-200"
-                                : service.status === "ARCHIVED"
-                                  ? "bg-slate-100 text-slate-600 border-slate-300"
-                                  : service.status === "DRAFT"
-                                    ? "bg-amber-50 text-amber-700 border-amber-200"
-                                    : "bg-slate-100 text-slate-500 border-slate-200"
-                                }`}
-                            >
-                              {service.status === "ACTIVE"
-                                ? "Aktif"
-                                : service.status === "ARCHIVED"
-                                  ? "Diarsipkan"
-                                  : service.status === "DRAFT"
-                                    ? "Draft"
-                                    : "Nonaktif"}
-                            </span>
-                            <span className="px-1.5 py-0.2 rounded text-[9px] font-mono font-bold bg-slate-100 text-slate-500 border border-slate-200" title="Concurrency lock version">
-                              v{service.lockVersion || 1}
-                            </span>
-                          </div>
-                          {service.status !== "ARCHIVED" && (
-                            <span
-                              className={`px-2 py-0.5 rounded-full text-[9px] font-semibold border block w-fit ${isReady
-                                ? "bg-teal-50 text-teal-700 border-teal-200"
-                                : "bg-rose-50 text-rose-700 border-rose-200"
-                                }`}
-                            >
-                              {isReady ? "Ready (Buka)" : "Tutup Order"}
-                            </span>
-                          )}
-                        </div>
-                      </td>
-
-                      {/* 10. Aksi */}
-                      <td className="py-3 px-3 align-top text-right whitespace-nowrap">
-                        <div className="flex items-center justify-end gap-1.5">
-                          {/* 1. Lihat Detail Button (Point 2) */}
-                          <button
-                            type="button"
-                            onClick={() => setInspectingService(service)}
-                            title="Lihat semua data yang tersimpan pada katalog layanan"
-                            className="h-7 px-2.5 rounded-lg border border-slate-200 text-slate-600 hover:text-[#0F4C81] hover:bg-sky-50 hover:border-sky-200 transition text-xs font-semibold flex items-center gap-1 cursor-pointer"
-                          >
-                            <Eye size={13} weight="bold" />
-                            <span>Lihat</span>
-                          </button>
-
-                          {/* 2. Edit Button (Point 4) */}
-                          {service.status !== "ARCHIVED" && (
-                            <button
-                              type="button"
-                              onClick={() => handleOpenEditModal(service)}
-                              title="Edit semua data katalog layanan"
-                              className="h-7 px-2.5 rounded-lg border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 hover:border-slate-300 transition text-xs font-semibold flex items-center gap-1 cursor-pointer"
-                            >
-                              <PencilSimple size={13} weight="bold" />
-                              <span>Edit</span>
-                            </button>
-                          )}
-
-                          {/* 3. Status Action: Nonaktifkan / Aktifkan / Pulihkan (Point 1) */}
-                          {service.status === "ARCHIVED" ? (
-                            <button
-                              type="button"
-                              onClick={() => handleRestoreService(service)}
-                              title="Pulihkan layanan ini dari arsip"
-                              className="h-7 px-2.5 rounded-lg border border-sky-200 bg-sky-50 text-[#0F4C81] hover:bg-sky-100 transition text-xs font-semibold flex items-center gap-1 cursor-pointer"
-                            >
-                              <ArrowCounterClockwise size={13} weight="bold" />
-                              <span>Pulihkan</span>
-                            </button>
-                          ) : (
-                            <>
-                              <button
-                                type="button"
-                                onClick={() => handleToggleStatus(service)}
-                                title={service.status === "ACTIVE" ? "Nonaktifkan tayangan layanan ini" : "Aktifkan tayangan layanan ini"}
-                                className={`h-7 px-2.5 rounded-lg border transition text-xs font-semibold flex items-center gap-1 cursor-pointer ${service.status === "ACTIVE"
-                                  ? "border-slate-200 text-slate-600 hover:text-amber-700 hover:bg-amber-50"
-                                  : "border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100"
-                                  }`}
-                              >
-                                <Power size={13} weight="bold" />
-                                <span>{service.status === "ACTIVE" ? "Nonaktifkan" : "Aktifkan"}</span>
-                              </button>
-
-                              <button
-                                type="button"
-                                onClick={() => handleArchiveService(service)}
-                                title="Arsipkan katalog layanan"
-                                className="h-7 px-2 rounded-lg border border-slate-200 text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition text-xs font-semibold flex items-center gap-1 cursor-pointer"
-                              >
-                                <Archive size={13} weight="bold" />
-                                <span className="hidden xl:inline">Arsipkan</span>
-                              </button>
-                            </>
-                          )}
-                        </div>
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
-        </div>
-      ) : (
-        /* Grid Mode View */
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-          {filteredServices.map((service) => (
-            <div
-              key={service.id}
-              className="bg-white rounded-2xl border border-slate-200/80 p-5 shadow-xs flex flex-col justify-between space-y-4 hover:border-slate-300 transition"
-            >
-              <div className="space-y-3">
-                <div className="flex items-start justify-between gap-3">
-                  <div className="flex items-start gap-3 min-w-0">
-                    {service.thumbnailUrl ? (
-                      <img
-                        src={service.thumbnailUrl}
-                        alt={service.name}
-                        className="w-12 h-12 rounded-xl object-cover border border-slate-200 shrink-0 shadow-2xs"
-                      />
-                    ) : (
-                      <div className="w-12 h-12 rounded-xl bg-slate-100 border border-slate-200 flex items-center justify-center text-slate-400 shrink-0">
-                        <Images size={18} />
-                      </div>
-                    )}
-                    <div className="min-w-0">
-                      <div className="flex items-center gap-1.5 flex-wrap">
-                        <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500 bg-slate-100 px-2 py-0.5 rounded">
-                          {service.categoryName || "Kategori"} &bull; {service.subcategoryName || "Jasa"}
-                        </span>
-                        {(() => {
-                          const cfg = (service as any).warrantyConfig || (service as any).warranty_config || repo.getServiceWarrantyConfig(service.id);
-                          const isWarOn = Boolean(cfg?.warrantyEnabled ?? ((service as any).warrantyDays > 0));
-                          const days = cfg?.durationDays || cfg?.duration_days || (service as any).warrantyDays || 30;
-                          const name = cfg?.name || cfg?.presetName;
-                          if (isWarOn) {
-                            return (
-                              <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-800 border border-emerald-200 flex items-center gap-1 shadow-xs">
-                                <ShieldCheck size={12} weight="fill" className="text-emerald-600" />
-                                {name ? `${name} (${days} Hari)` : `Garansi ${days} Hari`}
-                              </span>
-                            );
-                          }
-                          return (
-                            <span className="text-[10px] font-medium px-2 py-0.5 rounded text-slate-400 bg-slate-50 border border-slate-200">
-                              Tanpa Garansi
-                            </span>
-                          );
-                        })()}
-                      </div>
-                      <h3 className="text-sm font-bold font-display text-slate-900 mt-1.5">{service.name}</h3>
-                      <p className="text-[11px] text-[#0F4C81] font-semibold mt-0.5 flex items-center gap-1">
-                        <Folder size={11} weight="fill" />
-                        <span>{service.canonicalName}</span>
-                      </p>
-                    </div>
+      {/* Unified Service Offerings DataTable */}
+      <DataTable<ExtendedProviderMasterService>
+        columns={[
+          {
+            key: "service",
+            header: "Layanan",
+            render: (service) => (
+              <div className="flex items-start gap-2.5 max-w-[260px]">
+                {service.thumbnailUrl ? (
+                  <img
+                    src={service.thumbnailUrl}
+                    alt={service.name}
+                    className="w-10 h-10 rounded-lg object-cover border border-slate-200 shrink-0"
+                  />
+                ) : (
+                  <div className="w-10 h-10 rounded-lg bg-slate-100 border border-slate-200 flex items-center justify-center text-slate-400 shrink-0">
+                    <Images size={16} />
                   </div>
-                  <div className="flex flex-col items-end gap-1">
-                    <span
-                      className={`px-2 py-0.5 rounded-full text-[10px] font-bold shrink-0 border ${service.status === "ACTIVE"
-                        ? "bg-emerald-50 text-emerald-700 border-emerald-200"
-                        : service.status === "ARCHIVED"
-                          ? "bg-slate-100 text-slate-600 border-slate-300"
-                          : service.status === "DRAFT"
-                            ? "bg-amber-50 text-amber-700 border-amber-200"
-                            : "bg-slate-100 text-slate-500 border-slate-200"
-                        }`}
-                    >
-                      Status: {service.status === "ACTIVE" ? "Aktif" : service.status === "ARCHIVED" ? "Diarsipkan" : service.status === "DRAFT" ? "Draft" : "Nonaktif"}
-                    </span>
-                    {service.status !== "ARCHIVED" && (
-                      <span
-                        className={`px-2 py-0.5 rounded-full text-[10px] font-bold shrink-0 border ${service.availability === "UNAVAILABLE"
-                          ? "bg-rose-50 text-rose-700 border-rose-200"
-                          : "bg-teal-50 text-teal-700 border-teal-200"
-                          }`}
-                      >
-                        {service.availability === "UNAVAILABLE" ? "Tidak Tersedia" : "Tersedia (Ready)"}
-                      </span>
-                    )}
-                  </div>
-                </div>
-
-                <p className="text-xs text-slate-600 line-clamp-2">{service.description}</p>
-
-                {/* Konfigurasi Penawaran Mitra */}
-                <div className="p-3 rounded-xl bg-slate-50 border border-slate-200/70 space-y-1.5 text-xs">
-                  <div className="flex items-center justify-between text-[10px] font-bold uppercase tracking-wider text-slate-400">
-                    <span>Konfigurasi Penawaran</span>
-                    <span className="text-emerald-700 font-bold">Radius Operasional</span>
-                  </div>
-                  <div className="flex justify-between items-center font-bold">
-                    <span className="text-slate-600">Range Estimasi:</span>
-                    <span className="text-slate-900">
-                      Rp {Number(service.priceMin || 0).toLocaleString("id-ID")} – Rp {Number(service.priceMax || 0).toLocaleString("id-ID")}
-                    </span>
-                  </div>
-                  <div className="flex justify-between items-center text-[11px]">
-                    <span className="text-slate-500">Biaya Survei:</span>
-                    {service.surveyFeeModel === "FREE" || Number(service.surveyFee || 0) === 0 ? (
-                      <span className="inline-flex items-center gap-1 font-extrabold text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded-full border border-emerald-200 text-[10px]">
-                        <CheckCircle size={11} weight="fill" />
-                        Gratis Survei
-                      </span>
-                    ) : (
-                      <span className="font-bold text-slate-800">
-                        Rp {Number(service.surveyFee || 0).toLocaleString("id-ID")}{" "}
-                        <span className="text-[10px] text-[#0F4C81] font-semibold">(Berbayar)</span>
-                      </span>
-                    )}
-                  </div>
+                )}
+                <div className="min-w-0">
+                  <p className="font-bold text-slate-900 truncate">{service.name}</p>
+                  <p className="text-[11px] text-slate-500 truncate">{service.description || "-"}</p>
                 </div>
               </div>
-
-              {/* Card Actions */}
-              <div className="pt-3 border-t border-slate-100 flex items-center justify-between text-xs gap-2 flex-wrap">
-                <div className="flex items-center gap-2">
-                  {service.status === "ARCHIVED" ? (
-                    <button
-                      type="button"
-                      onClick={() => handleRestoreService(service)}
-                      className="px-2.5 py-1 rounded-lg border border-sky-200 bg-sky-50 text-[#0F4C81] hover:bg-sky-100 font-bold flex items-center gap-1 transition cursor-pointer"
-                      title="Pulihkan layanan dari arsip"
-                    >
-                      <ArrowCounterClockwise size={13} weight="bold" />
-                      <span>Pulihkan</span>
-                    </button>
-                  ) : (
-                    <>
-                      <button
-                        type="button"
-                        onClick={() => handleToggleStatus(service)}
-                        className={`font-bold flex items-center gap-1.5 px-2.5 py-1 rounded-lg border transition cursor-pointer ${service.status === "ACTIVE"
-                          ? "border-slate-200 text-slate-600 hover:text-amber-700 hover:bg-amber-50"
-                          : "border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100"
-                          }`}
-                        title={service.status === "ACTIVE" ? "Nonaktifkan tayangan" : "Aktifkan tayangan"}
-                      >
-                        <Power size={13} weight="bold" />
-                        <span>{service.status === "ACTIVE" ? "Nonaktifkan" : "Aktifkan"}</span>
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={() => handleArchiveService(service)}
-                        className="p-1.5 rounded-lg border border-slate-200 text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition cursor-pointer"
-                        title="Arsipkan katalog layanan"
-                      >
-                        <Archive size={14} weight="bold" />
-                      </button>
-                    </>
-                  )}
+            ),
+          },
+          {
+            key: "category",
+            header: "Kategori & Subkategori",
+            render: (service) => {
+              const CatIcon = getCategoryIcon(service.categoryId, service.categoryName);
+              return (
+                <div className="space-y-1">
+                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-slate-100 text-slate-700 text-[10px] font-bold">
+                    <CatIcon size={11} weight="duotone" />
+                    <span>{service.categoryName || "Kategori"}</span>
+                  </span>
+                  <p className="text-[11px] font-semibold text-slate-600">{service.subcategoryName || "-"}</p>
                 </div>
-
-                <div className="flex items-center gap-1.5">
+              );
+            },
+          },
+          {
+            key: "price",
+            header: "Kisaran Tarif",
+            render: (service) => (
+              <div className="whitespace-nowrap">
+                <p className="font-bold text-slate-900">
+                  Rp {Number(service.priceMin || 0).toLocaleString("id-ID")} - Rp{" "}
+                  {Number(service.priceMax || 0).toLocaleString("id-ID")}
+                </p>
+                <p className="text-[10px] text-slate-400">
+                  {service.surveyFeeModel === "FREE" || Number(service.surveyFee || 0) === 0
+                    ? "Survei Gratis"
+                    : `Survei Rp ${Number(service.surveyFee || 0).toLocaleString("id-ID")}`}
+                </p>
+              </div>
+            ),
+          },
+          {
+            key: "duration",
+            header: "Durasi",
+            render: (service) => (
+              <span className="font-semibold text-slate-700 whitespace-nowrap">
+                {service.durationMin || 1} - {service.durationMax || 2}{" "}
+                {service.durationUnit === "DAY" ? "Hari" : service.durationUnit === "MINUTE" ? "Menit" : "Jam"}
+              </span>
+            ),
+          },
+          {
+            key: "warranty",
+            header: "Garansi",
+            render: (service) => {
+              const cfg =
+                (service as any).warrantyConfig ||
+                (service as any).warranty_config ||
+                repo.getServiceWarrantyConfig(service.id);
+              const isWarOn = Boolean(cfg?.warrantyEnabled ?? ((service as any).warrantyDays > 0));
+              const days = cfg?.durationDays || cfg?.duration_days || (service as any).warrantyDays || 30;
+              if (!isWarOn) {
+                return <span className="text-[11px] text-slate-400">Tanpa Garansi</span>;
+              }
+              return (
+                <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-emerald-50 text-emerald-800 border border-emerald-200 text-[11px] font-bold whitespace-nowrap">
+                  <ShieldCheck size={12} weight="fill" />
+                  <span>{days} Hari</span>
+                </span>
+              );
+            },
+          },
+          {
+            key: "status",
+            header: "Status",
+            render: (service) => (
+              <span
+                className={`px-2.5 py-0.5 rounded-full text-[11px] font-bold border ${
+                  service.status === "ACTIVE"
+                    ? "bg-emerald-50 text-emerald-700 border-emerald-200"
+                    : service.status === "ARCHIVED"
+                    ? "bg-slate-100 text-slate-600 border-slate-300"
+                    : service.status === "DRAFT"
+                    ? "bg-amber-50 text-amber-700 border-amber-200"
+                    : "bg-slate-100 text-slate-500 border-slate-200"
+                }`}
+              >
+                {service.status === "ACTIVE"
+                  ? "Aktif"
+                  : service.status === "ARCHIVED"
+                  ? "Arsip"
+                  : service.status === "DRAFT"
+                  ? "Konsep"
+                  : "Nonaktif"}
+              </span>
+            ),
+          },
+          {
+            key: "actions",
+            header: "Aksi",
+            align: "right",
+            render: (service) => (
+              <div className="inline-flex items-center justify-end gap-1.5" onClick={(e) => e.stopPropagation()}>
+                <button
+                  type="button"
+                  onClick={() => setInspectingService(service)}
+                  className="h-7 px-2.5 rounded-lg border border-slate-200 bg-white text-slate-700 hover:bg-slate-100 text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"
+                >
+                  <Eye size={12} weight="bold" />
+                  <span>Lihat</span>
+                </button>
+                {service.status === "ARCHIVED" ? (
                   <button
                     type="button"
-                    onClick={() => setInspectingService(service)}
-                    title="Lihat semua data yang tersimpan"
-                    className="h-7 px-2.5 rounded-lg border border-slate-200 text-slate-600 hover:text-[#0F4C81] hover:bg-sky-50 font-bold flex items-center gap-1 transition cursor-pointer"
+                    onClick={() => handleRestoreService(service)}
+                    className="h-7 px-2.5 rounded-lg border border-sky-200 bg-sky-50 text-[#0F4C81] text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"
                   >
-                    <Eye size={13} weight="bold" />
-                    <span>Lihat</span>
+                    <ArrowCounterClockwise size={12} weight="bold" />
+                    <span>Pulihkan</span>
                   </button>
-                  {service.status !== "ARCHIVED" && (
+                ) : (
+                  <>
                     <button
                       type="button"
                       onClick={() => handleOpenEditModal(service)}
-                      className="h-7 px-2.5 rounded-lg border border-slate-200 font-bold text-slate-700 hover:bg-slate-50 flex items-center gap-1 transition cursor-pointer"
+                      className="h-7 px-2.5 rounded-lg border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"
                     >
-                      <PencilSimple size={13} weight="bold" />
-                      <span>Edit</span>
+                      <PencilSimple size={12} weight="bold" />
+                      <span>Ubah</span>
                     </button>
-                  )}
-                </div>
+                    <button
+                      type="button"
+                      onClick={() => handleToggleStatus(service)}
+                      className={`h-7 px-2.5 rounded-lg border text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer ${
+                        service.status === "ACTIVE"
+                          ? "border-slate-200 text-slate-600 hover:bg-amber-50 hover:text-amber-700"
+                          : "border-emerald-200 bg-emerald-50 text-emerald-700"
+                      }`}
+                    >
+                      <Power size={12} weight="bold" />
+                      <span>{service.status === "ACTIVE" ? "Nonaktifkan" : "Aktifkan"}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleArchiveService(service)}
+                      title="Arsipkan layanan"
+                      className="h-7 px-2 rounded-lg border border-slate-200 text-slate-500 hover:text-rose-600 hover:bg-rose-50 inline-flex items-center cursor-pointer"
+                    >
+                      <Archive size={12} weight="bold" />
+                    </button>
+                  </>
+                )}
               </div>
+            ),
+          },
+        ]}
+        data={filteredServices}
+        rowKey={(s) => s.id}
+        isLoading={isLoadingServices && myServices.length === 0}
+        onRowClick={(s) => setInspectingService(s)}
+        toolbarLeft={
+          <div className="flex items-center gap-2 flex-wrap">
+            <div className="relative w-60">
+              <MagnifyingGlass size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
+              <input
+                type="text"
+                placeholder="Cari layanan atau subkategori..."
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                className="w-full h-9 pl-8 pr-3 rounded-xl border border-slate-200 bg-white text-xs"
+              />
             </div>
-          ))}
+            <select
+              value={selectedCategoryFilter}
+              onChange={(e) => handleCategoryFilterChange(e.target.value)}
+              className="h-9 px-3 rounded-xl border border-slate-200 bg-white text-xs font-semibold text-slate-700 cursor-pointer"
+            >
+              <option value="ALL">Semua Kategori ({takenCategories.length})</option>
+              {takenCategories.map((c) => (
+                <option key={c.id} value={c.id}>
+                  {c.name}
+                </option>
+              ))}
+            </select>
+            <select
+              value={selectedSubcategoryFilter}
+              onChange={(e) => setSelectedSubcategoryFilter(e.target.value)}
+              className="h-9 px-3 rounded-xl border border-slate-200 bg-white text-xs font-semibold text-slate-700 cursor-pointer"
+            >
+              <option value="ALL">Semua Subkategori ({takenSubcategories.length})</option>
+              {takenSubcategories.map((sc) => (
+                <option key={sc.id} value={sc.id}>
+                  {sc.name}
+                </option>
+              ))}
+            </select>
+          </div>
+        }
+        toolbarRight={
+          <Link
+            href="/provider/profile?tab=area"
+            className="h-8 px-3 rounded-lg border border-sky-200 bg-sky-50 text-[#0F4C81] text-xs font-bold inline-flex items-center gap-1 hover:bg-sky-100"
+          >
+            <MapPin size={13} weight="fill" />
+            <span>Atur Area Jangkauan</span>
+          </Link>
+        }
+        emptyTitle="Belum ada layanan pada daftar"
+        emptyDescription="Tambahkan layanan bengkel baru agar muncul dan dapat dipesan oleh pelanggan."
+        emptyAction={
+          <Button variant="primary" size="sm" onClick={handleOpenAddModal}>
+            Tambah Layanan Sekarang
+          </Button>
+        }
+      />
         </div>
       )}
 
@@ -2394,83 +2326,270 @@ export default function ProviderServiceOfferingsPage() {
 
                   </div>
 
-                  {/* Kategori */}
-                  <div className="space-y-1.5">
-                    <div className="flex items-center gap-1.5">
-                      <span className="px-1.5 py-0.5 rounded-md bg-sky-50 text-[#0F4C81] border border-sky-200 text-[9px] font-black uppercase">
-                        Langkah 1
-                      </span>
-                      <label className="font-bold text-slate-800">Pilih Kategori Layanan</label>
-                    </div>
-                    <select
-                      value={selectedCatId}
-                      onChange={(e) => handleCategoryChange(e.target.value)}
-                      className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 font-medium bg-white focus:outline-none focus:ring-2 focus:ring-[#0F4C81]/20 focus:border-[#0F4C81]"
+                  {/* Segmented Mode Switch: Pilih Master vs Buat Nama Layanan Baru */}
+                  <div className="p-1 rounded-xl bg-slate-100 border border-slate-200 grid grid-cols-2 gap-1">
+                    <button
+                      type="button"
+                      onClick={() => setServiceInputMode("SELECT_MASTER")}
+                      className={`px-3 py-2 rounded-lg text-[11px] font-bold transition-all flex items-center justify-center gap-1.5 ${
+                        serviceInputMode === "SELECT_MASTER"
+                          ? "bg-white text-[#0F4C81] shadow-xs border border-slate-200/80"
+                          : "text-slate-600 hover:text-slate-900"
+                      }`}
                     >
-                      {activeCategories.length === 0 ? (
-                        <option value="" disabled>Memuat kategori...</option>
-                      ) : (
-                        activeCategories.map((c) => (
-                          <option key={c.id} value={c.id}>
-                            {c.name}
-                          </option>
-                        ))
-                      )}
-                    </select>
+                      <MagnifyingGlass size={13} weight="bold" />
+                      <span>Pilih Master ({resolvedMasterDefinitions.length})</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setServiceInputMode("CREATE_MASTER");
+                        if (!selectedMasterDefId) return;
+                        setServiceName("");
+                      }}
+                      className={`px-3 py-2 rounded-lg text-[11px] font-bold transition-all flex items-center justify-center gap-1.5 ${
+                        serviceInputMode === "CREATE_MASTER"
+                          ? "bg-white text-[#0F4C81] shadow-xs border border-slate-200/80"
+                          : "text-slate-600 hover:text-slate-900"
+                      }`}
+                    >
+                      <Plus size={13} weight="bold" />
+                      <span>Buat Layanan Baru</span>
+                    </button>
                   </div>
 
-                  {/* Subkategori */}
-                  <div className="space-y-1.5">
-                    <div className="flex flex-wrap justify-between items-center gap-1.5">
-                      <div className="flex items-center gap-1.5 shrink-0">
-                        <span className="px-1.5 py-0.5 rounded-md bg-sky-50 text-[#0F4C81] border border-sky-200 text-[9px] font-black uppercase">
-                          Langkah 2
-                        </span>
-                        <label className="font-bold text-slate-800">Pilih Subkategori</label>
+                  {serviceInputMode === "SELECT_MASTER" ? (
+                    <div className="space-y-3">
+                      <div className="flex flex-col sm:flex-row gap-2">
+                        <div className="relative flex-1">
+                          <MagnifyingGlass size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
+                          <input
+                            type="text"
+                            value={masterSearchQuery}
+                            onChange={(e) => setMasterSearchQuery(e.target.value)}
+                            placeholder="Cari nama layanan di daftar master..."
+                            className="w-full pl-8 pr-3 py-2 rounded-xl border border-slate-200 bg-white font-medium text-slate-800 focus:outline-none focus:ring-2 focus:ring-[#0F4C81]/20 focus:border-[#0F4C81]"
+                          />
+                        </div>
+                        <select
+                          value={masterFilterCatId}
+                          onChange={(e) => setMasterFilterCatId(e.target.value)}
+                          className="sm:w-44 px-3 py-2 rounded-xl border border-slate-200 bg-white font-medium text-slate-700 focus:outline-none focus:ring-2 focus:ring-[#0F4C81]/20 focus:border-[#0F4C81]"
+                        >
+                          <option value="ALL">Semua Kategori</option>
+                          {activeCategories.map((c) => (
+                            <option key={c.id} value={c.id}>
+                              {c.name}
+                            </option>
+                          ))}
+                        </select>
                       </div>
-                      <Link
-                        href="/provider/taxonomy-request"
-                        target="_blank"
-                        className="text-[10px] font-bold text-[#0F4C81] hover:underline"
-                      >
-                        Ajukan Subkategori Baru
-                      </Link>
-                    </div>
-                    <select
-                      value={selectedSubId}
-                      onChange={(e) => setSelectedSubId(e.target.value)}
-                      className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 font-medium bg-white focus:outline-none focus:ring-2 focus:ring-[#0F4C81]/20 focus:border-[#0F4C81]"
-                      disabled={availableSubcategories.length === 0}
-                    >
-                      {availableSubcategories.length === 0 ? (
-                        <option value="" disabled>Belum ada subkategori untuk kategori ini</option>
-                      ) : (
-                        availableSubcategories.map((s) => (
-                          <option key={s.id} value={s.id}>
-                            {s.name}
-                          </option>
-                        ))
-                      )}
-                    </select>
-                  </div>
 
-                  {/* Nama Layanan Service */}
-                  <div className="space-y-1.5">
-                    <div className="flex items-center gap-1.5">
-                      <span className="px-1.5 py-0.5 rounded-md bg-sky-50 text-[#0F4C81] border border-sky-200 text-[9px] font-black uppercase">
-                        Langkah 3
-                      </span>
-                      <label className="font-bold text-slate-800">Nama Layanan Service</label>
+                      <div className="max-h-52 overflow-y-auto rounded-xl border border-slate-200 divide-y divide-slate-100 bg-slate-50/40">
+                        {filteredMasterDefinitions.length === 0 ? (
+                          <div className="p-4 text-center space-y-2">
+                            <p className="text-slate-600 font-medium">
+                              Nama layanan {masterSearchQuery ? `"${masterSearchQuery}"` : ""} belum ditemukan pada daftar master.
+                            </p>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const suggestedName = sanitizeServiceDisplayName(masterSearchQuery);
+                                setServiceInputMode("CREATE_MASTER");
+                                if (suggestedName) setServiceName(suggestedName);
+                              }}
+                              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#0F4C81] text-white font-bold text-[11px] hover:bg-[#0D3F6B] transition-colors"
+                            >
+                              <Plus size={12} weight="bold" />
+                              <span>Buat {masterSearchQuery.trim() ? `"${masterSearchQuery.trim()}"` : "Layanan Baru"} ke Master</span>
+                            </button>
+                          </div>
+                        ) : (
+                          filteredMasterDefinitions.map((def) => {
+                            const isSelected = selectedMasterDefId === def.id;
+                            return (
+                              <button
+                                key={def.id}
+                                type="button"
+                                disabled={def.isOwned}
+                                onClick={() => handleSelectMasterDefinition(def)}
+                                className={`w-full px-3 py-2.5 text-left flex items-center justify-between gap-2 transition-colors ${
+                                  def.isOwned
+                                    ? "bg-slate-100/70 text-slate-400 cursor-not-allowed"
+                                    : isSelected
+                                      ? "bg-sky-50 text-[#0F4C81]"
+                                      : "bg-white hover:bg-slate-50 text-slate-800"
+                                }`}
+                              >
+                                <div className="min-w-0">
+                                  <div className="font-bold text-xs truncate">{def.name}</div>
+                                  <div className="text-[10px] text-slate-500 font-medium truncate">
+                                    {def.categoryName} &bull; {def.subcategoryName}
+                                  </div>
+                                </div>
+                                {def.isOwned ? (
+                                  <span className="shrink-0 px-2 py-0.5 rounded-full bg-slate-200 text-slate-600 text-[10px] font-bold">
+                                    Sudah Ditawarkan
+                                  </span>
+                                ) : isSelected ? (
+                                  <span className="shrink-0 inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[#0F4C81] text-white text-[10px] font-bold">
+                                    <Check size={11} weight="bold" />
+                                    Dipilih
+                                  </span>
+                                ) : (
+                                  <span className="shrink-0 text-[10px] font-bold text-[#0F4C81]">
+                                    Pilih
+                                  </span>
+                                )}
+                              </button>
+                            );
+                          })
+                        )}
+                      </div>
+
+                      {selectedMasterDefinition && (
+                        <div className="p-3 rounded-xl bg-sky-50/70 border border-sky-200 space-y-1.5">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-[11px] font-extrabold text-[#0F4C81]">
+                              Master Terpilih: {selectedMasterDefinition.name}
+                            </span>
+                            <span className="inline-flex items-center gap-1 text-[10px] font-bold text-slate-600">
+                              <Lock size={11} weight="bold" />
+                              Taksonomi Resmi
+                            </span>
+                          </div>
+                          <div className="grid grid-cols-2 gap-2 text-[11px]">
+                            <div className="px-2.5 py-1.5 rounded-lg bg-white border border-sky-100">
+                              <span className="block text-[9px] font-bold text-slate-500 uppercase">Kategori</span>
+                              <span className="font-bold text-slate-800">{selectedMasterDefinition.categoryName}</span>
+                            </div>
+                            <div className="px-2.5 py-1.5 rounded-lg bg-white border border-sky-100">
+                              <span className="block text-[9px] font-bold text-slate-500 uppercase">Subkategori</span>
+                              <span className="font-bold text-slate-800">{selectedMasterDefinition.subcategoryName}</span>
+                            </div>
+                          </div>
+                        </div>
+                      )}
                     </div>
-                    <input
-                      type="text"
-                      required
-                      placeholder="Contoh: AC Cleaning Inverter Tekanan Tinggi"
-                      value={serviceName}
-                      onChange={(e) => setServiceName(e.target.value)}
-                      className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 font-medium bg-white focus:outline-none focus:ring-2 focus:ring-[#0F4C81]/20 focus:border-[#0F4C81]"
-                    />
-                  </div>
+                  ) : (
+                    <div className="space-y-3">
+                      <div className="p-2.5 rounded-xl bg-sky-50/70 border border-sky-200 text-[11px] text-slate-700 font-medium leading-relaxed">
+                        Nama layanan baru akan langsung aktif di Master Layanan global dan otomatis terhubung ke kategori pilihan Anda. Huruf besar/kecil dan spasi ganda dianggap sama.
+                      </div>
+
+                      {/* Kategori */}
+                      <div className="space-y-1.5">
+                        <label className="block font-bold text-slate-800">
+                          Kategori Layanan <span className="text-rose-600">*</span>
+                        </label>
+                        <select
+                          value={selectedCatId}
+                          onChange={(e) => handleCategoryChange(e.target.value)}
+                          className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 font-medium bg-white focus:outline-none focus:ring-2 focus:ring-[#0F4C81]/20 focus:border-[#0F4C81]"
+                        >
+                          {activeCategories.length === 0 ? (
+                            <option value="" disabled>Memuat kategori...</option>
+                          ) : (
+                            activeCategories.map((c) => (
+                              <option key={c.id} value={c.id}>
+                                {c.name}
+                              </option>
+                            ))
+                          )}
+                        </select>
+                      </div>
+
+                      {/* Subkategori */}
+                      <div className="space-y-1.5">
+                        <div className="flex flex-wrap justify-between items-center gap-1.5">
+                          <label className="font-bold text-slate-800">
+                            Subkategori Layanan <span className="text-rose-600">*</span>
+                          </label>
+                          <Link
+                            href="/provider/taxonomy-request"
+                            target="_blank"
+                            className="text-[10px] font-bold text-[#0F4C81] hover:underline"
+                          >
+                            Ajukan Subkategori Baru
+                          </Link>
+                        </div>
+                        <select
+                          value={selectedSubId}
+                          onChange={(e) => setSelectedSubId(e.target.value)}
+                          className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 font-medium bg-white focus:outline-none focus:ring-2 focus:ring-[#0F4C81]/20 focus:border-[#0F4C81]"
+                          disabled={availableSubcategories.length === 0}
+                        >
+                          {availableSubcategories.length === 0 ? (
+                            <option value="" disabled>Belum ada subkategori untuk kategori ini</option>
+                          ) : (
+                            availableSubcategories.map((s) => (
+                              <option key={s.id} value={s.id}>
+                                {s.name}
+                              </option>
+                            ))
+                          )}
+                        </select>
+                      </div>
+
+                      {/* Nama Layanan Master Baru */}
+                      <div className="space-y-1.5">
+                        <label className="block font-bold text-slate-800">
+                          Nama Layanan Baru <span className="text-rose-600">*</span>
+                        </label>
+                        <input
+                          type="text"
+                          required
+                          placeholder="Contoh: Tambal Ban Tubeless Mobil"
+                          value={serviceName}
+                          onChange={(e) => setServiceName(e.target.value)}
+                          className={`w-full px-3.5 py-2.5 rounded-xl border font-medium bg-white focus:outline-none focus:ring-2 ${
+                            availabilityState.status === "duplicate"
+                              ? "border-rose-300 focus:ring-rose-500/20 focus:border-rose-500"
+                              : availabilityState.status === "available"
+                                ? "border-emerald-300 focus:ring-emerald-500/20 focus:border-emerald-500"
+                                : "border-slate-200 focus:ring-[#0F4C81]/20 focus:border-[#0F4C81]"
+                          }`}
+                        />
+
+                        {availabilityState.status === "checking" && (
+                          <p className="text-[11px] font-medium text-slate-500">
+                            Memeriksa ketersediaan nama pada Master Layanan global...
+                          </p>
+                        )}
+
+                        {availabilityState.status === "available" && (
+                          <div className="p-2.5 rounded-xl bg-emerald-50 border border-emerald-200 flex items-center gap-2 text-emerald-800 text-[11px] font-semibold">
+                            <CheckCircle size={15} weight="bold" className="shrink-0 text-emerald-600" />
+                            <span>Nama tersedia dan belum digunakan pada kategori atau subkategori mana pun.</span>
+                          </div>
+                        )}
+
+                        {availabilityState.status === "duplicate" && availabilityState.conflict && (
+                          <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 space-y-2 text-rose-900">
+                            <div className="flex items-start gap-2">
+                              <WarningCircle size={16} weight="bold" className="shrink-0 text-rose-600 mt-0.5" />
+                              <div className="text-[11px] leading-relaxed">
+                                <span className="font-bold block">
+                                  Nama "{availabilityState.conflict.name}" sudah ada di Master Layanan
+                                </span>
+                                <span className="text-rose-800">
+                                  Sistem mencegah duplikasi nama lintas kategori maupun perbedaan huruf besar/kecil.
+                                </span>
+                              </div>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => handleSwitchToExistingMaster(availabilityState.conflict!)}
+                              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white border border-rose-300 text-rose-800 font-bold text-[11px] hover:bg-rose-100 transition-colors"
+                            >
+                              <ArrowRight size={12} weight="bold" />
+                              <span>Gunakan Layanan Master "{availabilityState.conflict.name}"</span>
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  )}
 
                   {/* Deskripsi Layanan */}
                   <div className="space-y-1.5">
@@ -3074,59 +3193,36 @@ export default function ProviderServiceOfferingsPage() {
 
                   </div>
 
-                  {/* Kategori Master */}
-                  <div>
-                    <label className="block font-bold text-slate-700 mb-1">
-                      Kategori Layanan <span className="text-rose-500">*</span>
-                    </label>
-                    <select
-                      value={editCatId}
-                      onChange={(e) => handleEditCategoryChange(e.target.value)}
-                      className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white font-medium text-slate-800 focus:outline-none focus:ring-2 focus:ring-[#0F4C81]/20 focus:border-[#0F4C81]"
-                    >
-                      {activeCategories.map((c) => (
-                        <option key={c.id} value={c.id}>
-                          {c.name}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-
-                  {/* Subkategori */}
-                  <div>
-                    <label className="block font-bold text-slate-700 mb-1">
-                      Subkategori Layanan <span className="text-rose-500">*</span>
-                    </label>
-                    <select
-                      value={editSubId}
-                      onChange={(e) => setEditSubId(e.target.value)}
-                      disabled={editAvailableSubcategories.length === 0}
-                      className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white font-medium text-slate-800 focus:outline-none focus:ring-2 focus:ring-[#0F4C81]/20 focus:border-[#0F4C81]"
-                    >
-                      {editAvailableSubcategories.length === 0 && (
-                        <option value="">(Pilih Kategori Terlebih Dahulu)</option>
-                      )}
-                      {editAvailableSubcategories.map((sc) => (
-                        <option key={sc.id} value={sc.id}>
-                          {sc.name}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-
-                  {/* Nama Layanan */}
-                  <div>
-                    <label className="block font-bold text-slate-700 mb-1">
-                      Nama Layanan / Service <span className="text-rose-500">*</span>
-                    </label>
-                    <input
-                      type="text"
-                      value={editName}
-                      onChange={(e) => setEditName(e.target.value)}
-                      placeholder="Contoh: Cuci & Maintenance AC Inverter 0.5 - 2 PK"
-                      required
-                      className="w-full px-3.5 py-2 rounded-xl border border-slate-200 font-medium text-slate-800 focus:outline-none focus:ring-2 focus:ring-[#0F4C81]/20 focus:border-[#0F4C81]"
-                    />
+                  {/* Identitas Master Layanan (Terkunci Secara Global) */}
+                  <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 space-y-2.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-bold text-slate-800">Identitas Master Layanan</span>
+                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-slate-200/80 text-slate-700 text-[10px] font-bold">
+                        <Lock size={11} weight="bold" />
+                        Terkunci Global
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-[11px]">
+                      <div className="px-2.5 py-1.5 rounded-lg bg-white border border-slate-200">
+                        <span className="block text-[9px] font-bold text-slate-500 uppercase">Kategori</span>
+                        <span className="font-bold text-slate-800">{editingService.categoryName || "-"}</span>
+                      </div>
+                      <div className="px-2.5 py-1.5 rounded-lg bg-white border border-slate-200">
+                        <span className="block text-[9px] font-bold text-slate-500 uppercase">Subkategori</span>
+                        <span className="font-bold text-slate-800">{editingService.subcategoryName || "-"}</span>
+                      </div>
+                    </div>
+                    <div>
+                      <span className="block text-[10px] font-bold text-slate-600 mb-1">
+                        Nama Layanan Master
+                      </span>
+                      <div className="w-full px-3.5 py-2 rounded-xl border border-slate-200 bg-white font-bold text-slate-700">
+                        {editingService.canonicalName || editName}
+                      </div>
+                    </div>
+                    <p className="text-[11px] text-slate-600 leading-relaxed">
+                      Nama layanan mengikuti Master Layanan bersama agar penawaran penyedia jasa lain tidak ikut berubah.
+                    </p>
                   </div>
 
                   {/* Deskripsi */}
@@ -3738,5 +3834,13 @@ export default function ProviderServiceOfferingsPage() {
         </Modal>
       )}
     </div>
+  );
+}
+
+export default function ProviderServiceOfferingsPage() {
+  return (
+    <Suspense fallback={null}>
+      <ProviderServiceOfferingsContent />
+    </Suspense>
   );
 }

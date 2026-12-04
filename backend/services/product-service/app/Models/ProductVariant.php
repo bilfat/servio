@@ -58,6 +58,13 @@ class ProductVariant extends Model
         return $this->hasMany(ProductStockAdjustment::class, 'variant_id');
     }
 
+    public function stockBatches(): HasMany
+    {
+        return $this->hasMany(ProductStockBatch::class, 'variant_id')
+            ->orderBy('received_at', 'asc')
+            ->orderBy('created_at', 'asc');
+    }
+
     /**
      * Compute canonical SHA-256 signature for variant attributes.
      */

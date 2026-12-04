@@ -3,6 +3,7 @@
 namespace App\Http\Controllers;
 
 use App\Domain\Product\ProductService;
+use App\Domain\Product\StockBatchService;
 use App\Infrastructure\Identity\IdentityServiceClient;
 use App\Models\Product;
 use App\Models\ProductVariant;
@@ -14,7 +15,8 @@ class InternalProductController extends Controller
 {
     public function __construct(
         protected ProductService $productService,
-        protected IdentityServiceClient $identityClient
+        protected IdentityServiceClient $identityClient,
+        protected StockBatchService $stockBatchService
     ) {}
 
     /**
@@ -104,40 +106,23 @@ class InternalProductController extends Controller
             $reservations = \Illuminate\Support\Facades\DB::transaction(function () use ($orderId, $items) {
                 $results = [];
                 foreach ($items as $item) {
-                    $variant = ProductVariant::where('id', $item['variant_id'])->lockForUpdate()->first();
+                    $variant = ProductVariant::with('product')->where('id', $item['variant_id'])->lockForUpdate()->first();
                     if (!$variant) {
                         throw new \Exception("Varian produk {$item['variant_id']} tidak ditemukan.", 404);
                     }
 
-                    if ($variant->stock_qty < $item['quantity']) {
-                        throw new \Exception("Stok tidak mencukupi untuk varian {$variant->display_name} (tersedia: {$variant->stock_qty}, diminta: {$item['quantity']}).", 409);
-                    }
-
-                    $beforeQty = $variant->stock_qty;
-                    $variant->decrement('stock_qty', $item['quantity']);
-                    $variant->increment('lock_version');
-                    $afterQty = $variant->fresh()->stock_qty;
-
-                    \App\Models\ProductStockAdjustment::create([
-                        'id' => (string) \Illuminate\Support\Str::ulid(),
-                        'product_id' => $variant->product_id,
-                        'variant_id' => $variant->id,
-                        'actor_user_id' => 'system-order-service',
-                        'actor_org_id' => $variant->product->merchant_organization_id ?? null,
-                        'before_qty' => $beforeQty,
-                        'delta_qty' => -$item['quantity'],
-                        'after_qty' => $afterQty,
-                        'reason_code' => 'RESERVED_FOR_ORDER',
-                        'note' => "Reservasi stok untuk pesanan {$orderId}",
-                        'operation_id' => $orderId,
-                        'occurred_at' => now(),
-                    ]);
+                    $allocation = $this->stockBatchService->allocateFifoForOrder(
+                        $variant,
+                        (int) $item['quantity'],
+                        $orderId
+                    );
 
                     $results[] = [
                         'variant_id' => $variant->id,
                         'quantity' => $item['quantity'],
                         'status' => 'RESERVED',
-                        'remaining_stock' => $afterQty,
+                        'remaining_stock' => $allocation['remaining_stock'],
+                        'batch_allocations' => $allocation['allocations'],
                     ];
                 }
                 return $results;
@@ -169,33 +154,21 @@ class InternalProductController extends Controller
             $releases = \Illuminate\Support\Facades\DB::transaction(function () use ($orderId, $items) {
                 $results = [];
                 foreach ($items as $item) {
-                    $variant = ProductVariant::where('id', $item['variant_id'])->lockForUpdate()->first();
+                    $variant = ProductVariant::with('product')->where('id', $item['variant_id'])->lockForUpdate()->first();
                     if (!$variant) continue;
 
-                    $beforeQty = $variant->stock_qty;
-                    $variant->increment('stock_qty', $item['quantity']);
-                    $variant->increment('lock_version');
-                    $afterQty = $variant->fresh()->stock_qty;
-
-                    \App\Models\ProductStockAdjustment::create([
-                        'id' => (string) \Illuminate\Support\Str::ulid(),
-                        'product_id' => $variant->product_id,
-                        'variant_id' => $variant->id,
-                        'actor_user_id' => 'system-order-service',
-                        'actor_org_id' => $variant->product->merchant_organization_id ?? null,
-                        'before_qty' => $beforeQty,
-                        'delta_qty' => $item['quantity'],
-                        'after_qty' => $afterQty,
-                        'reason_code' => 'RELEASE_RESERVED_ORDER',
-                        'note' => "Pengembalian reservasi stok pesanan {$orderId}",
-                        'operation_id' => $orderId,
-                        'occurred_at' => now(),
-                    ]);
+                    $released = $this->stockBatchService->releaseForOrder(
+                        $variant,
+                        (int) $item['quantity'],
+                        $orderId
+                    );
 
                     $results[] = [
                         'variant_id' => $variant->id,
                         'quantity' => $item['quantity'],
                         'status' => 'RELEASED',
+                        'remaining_stock' => $released['remaining_stock'],
+                        'batches' => $released['batches'],
                     ];
                 }
                 return $results;

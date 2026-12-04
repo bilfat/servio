@@ -2,279 +2,94 @@
 
 import React, { useState, useEffect, useMemo, useCallback } from "react";
 import Link from "next/link";
-import { motion, AnimatePresence } from "framer-motion";
+import { motion } from "framer-motion";
 import {
   Storefront,
   CurrencyCircleDollar,
   ClipboardText,
   Package,
   Star,
-  Warning,
-  ArrowRight,
-  CheckCircle,
-  Truck,
-  ArrowUpRight,
-  Clock,
-  Sparkle,
-  SlidersHorizontal,
-  PlusCircle,
-  ShieldCheck,
-  Wrench,
-  User,
-  ChatCircleText,
   ArrowsClockwise,
-  Eye,
-  ThumbsDown,
-  WarningCircle,
-  Check,
-  Tag,
-  ShareNetwork,
-  X,
-  PaperPlaneTilt,
-  Lightbulb,
+  CheckCircle,
+  TrendUp,
+  ChartBar,
+  Users,
+  ShieldCheck,
+  ArrowRight,
+  Stack,
+  FileText,
 } from "@phosphor-icons/react";
 import { useMerchantOperations, MerchantStoreStatus } from "@/features/merchant/useMerchantOperations";
 import { useOrderBarang } from "@/features/order-barang/hooks/useOrderBarang";
 import { useAfterSales } from "@/features/afterSales/useAfterSales";
 import { MockMerchantOrder } from "@/types/order-barang";
-import { Button } from "@/components/ui/Button";
 import { Badge } from "@/components/ui/Badge";
-import { Modal } from "@/components/ui/Modal";
 import { Toast } from "@/components/feedback/Toast";
 import { SPayBalanceCard } from "@/components/features/spay/SPayBalanceCard";
 import { useSPay } from "@/features/spay/spay.frontend-provider";
 import { financeServiceApi, MerchantSPayAccount } from "@/lib/financeServiceApi";
-import { afterSalesApi, ReviewEntryDto } from "@/lib/afterSalesApi";
+import { afterSalesApi, ReviewEntryDto, BusinessReviewSummary } from "@/lib/afterSalesApi";
+import { merchantStockApi, MerchantStockSummaryRow } from "@/lib/servioApi";
 
-type DashboardTab = "OPERATIONAL" | "ANALYTICS";
 type SalesTimeframe = "7_DAYS" | "30_DAYS";
-type OrderSubFilter = "ALL" | "NEW_ONLY" | "TECHNICIAN_ONLY";
-
-interface CriticalReviewItem {
-  id: string;
-  customerName: string;
-  rating: number;
-  targetType: "PRODUCT" | "MERCHANT";
-  productTitle?: string;
-  date: string;
-  comment: string;
-  evaluationCategory: "KUALITAS PRODUK" | "LAYANAN & PACKING";
-  evaluationInsight: string;
-  replyText?: string | null;
-}
-
-const DEFAULT_CRITICAL_REVIEWS: CriticalReviewItem[] = [
-  {
-    id: "rev-crit-01",
-    customerName: "Budi Santoso",
-    rating: 2,
-    targetType: "PRODUCT",
-    productTitle: "Filter Udara Matic OEM",
-    date: "Kemarin, 14:20",
-    comment:
-      "Karet pinggirannya terlalu keras, agak sulit dipasang ke boks filter motor Vario. Harus dirapikan sedikit tepinya baru bisa pas.",
-    evaluationCategory: "KUALITAS PRODUK",
-    evaluationInsight:
-      "Periksa toleransi cetakan karet pabrik supplier untuk batch filter ini agar tidak merusak rating katalog.",
-    replyText: null,
-  },
-  {
-    id: "rev-crit-02",
-    customerName: "Bengkel AC Berkah Teknik",
-    rating: 2,
-    targetType: "MERCHANT",
-    productTitle: "Kapasitor Dual 35+5 uF Daikin",
-    date: "3 hari lalu",
-    comment:
-      "Barang berfungsi normal, tapi packing kardusnya penyok parah di jalan karena tidak dilapisi bubble wrap tebal. Tolong perbaiki packing suku cadang kelistrikan.",
-    evaluationCategory: "LAYANAN & PACKING",
-    evaluationInsight:
-      "SOP Gudang: Komponen elektronik wajib lapis minimal 2 lapis bubble wrap sebelum masuk dus luar.",
-    replyText: null,
-  },
-];
 
 export default function MerchantDashboardPage() {
   const { summary: spaySummary, isBalanceVisible, toggleBalanceVisibility } = useSPay();
   const [merchantSPay, setMerchantSPay] = useState<MerchantSPayAccount | null>(null);
-
-  // Main Dashboard Tab: Operasional vs Analitik & Evaluasi
-  const [activeTab, setActiveTab] = useState<DashboardTab>("OPERATIONAL");
-
-  // Timeframe for Bar Chart
   const [salesTimeframe, setSalesTimeframe] = useState<SalesTimeframe>("7_DAYS");
+  const [stockSummary, setStockSummary] = useState<MerchantStockSummaryRow[]>([]);
+  const [reviews, setReviews] = useState<ReviewEntryDto[]>([]);
+  const [reviewSummary, setReviewSummary] = useState<BusinessReviewSummary | null>(null);
+  const [toastMessage, setToastMessage] = useState<string | null>(null);
 
-  // Filter in Live Orders Desk
-  const [orderFilter, setOrderFilter] = useState<OrderSubFilter>("ALL");
-
-  // Hooks & Context
-  const {
-    storeStatus,
-    updateStoreStatus,
-    products,
-    stocks,
-  } = useMerchantOperations();
-
-  const {
-    merchantOrders,
-    merchantOrdersByTab,
-    merchantProcessOrder,
-    syncBackendOrders,
-  } = useOrderBarang();
-
+  const { storeStatus, updateStoreStatus, products } = useMerchantOperations();
+  const { merchantOrders, merchantOrdersByTab, syncBackendOrders, isLoadingBackend } = useOrderBarang();
   const { cases } = useAfterSales();
 
-  // Toast & Modals
-  const [toastMessage, setToastMessage] = useState<string | null>(null);
-  const [replyModalTarget, setReplyModalTarget] = useState<CriticalReviewItem | null>(null);
-  const [replyInputText, setReplyInputText] = useState("");
-  const [criticalReviews, setCriticalReviews] = useState<CriticalReviewItem[]>(DEFAULT_CRITICAL_REVIEWS);
-  const [isSubmittingReply, setIsSubmittingReply] = useState(false);
+  const loadAnalytics = useCallback(async () => {
+    try {
+      const [spayRes, revRes, stockRes] = await Promise.allSettled([
+        financeServiceApi.merchant.getSpay("0c1467e7-af68-4b26-ae84-daa41d51aed0"),
+        afterSalesApi.business.getReviews({ per_page: 100 }),
+        merchantStockApi.summary(),
+        syncBackendOrders(),
+      ]);
 
-  // Live Review Summary State
-  const [reviewSummary, setReviewSummary] = useState<{
-    item_average_rating?: number;
-    business_average_rating?: number;
-    total_reviews?: number;
-    unreplied_count?: number;
-  } | null>(null);
-
-  // Fetch SPay
-  useEffect(() => {
-    let isMounted = true;
-    financeServiceApi.merchant
-      .getSpay("0c1467e7-af68-4b26-ae84-daa41d51aed0")
-      .then((res) => {
-        if (isMounted && res.data) {
-          setMerchantSPay(res.data);
+      if (spayRes.status === "fulfilled" && spayRes.value?.data) {
+        setMerchantSPay(spayRes.value.data);
+      }
+      if (revRes.status === "fulfilled" && revRes.value?.success) {
+        if (revRes.value.meta?.summary) {
+          setReviewSummary(revRes.value.meta.summary);
         }
-      })
-      .catch((e) => console.warn("Dashboard merchant SPay sync:", e));
-
-    return () => {
-      isMounted = false;
-    };
-  }, []);
-
-  // Fetch Live Reviews & Summary from Backend API
-  useEffect(() => {
-    let isMounted = true;
-    afterSalesApi.business
-      .getReviews({ per_page: 50 })
-      .then((res) => {
-        if (!isMounted || !res.success) return;
-        if (res.meta?.summary) {
-          setReviewSummary(res.meta.summary);
+        if (Array.isArray(revRes.value.data)) {
+          setReviews(revRes.value.data);
         }
-
-        if (Array.isArray(res.data)) {
-          const lowStar = res.data.filter((r) => Number(r.rating) < 3);
-          if (lowStar.length > 0) {
-            const mapped: CriticalReviewItem[] = lowStar.map((r, idx) => ({
-              id: String(r.id || idx),
-              customerName: r.customer_display_name || "Pelanggan Terverifikasi",
-              rating: Number(r.rating) || 2,
-              targetType: r.target_type === "PRODUCT" ? "PRODUCT" : "MERCHANT",
-              productTitle: (r as any).target_title || (r as any).title || "Suku Cadang",
-              date: new Date(r.created_at || Date.now()).toLocaleDateString("id-ID", {
-                day: "numeric",
-                month: "short",
-              }),
-              comment: r.comment || "Tidak ada komentar tertulis.",
-              evaluationCategory:
-                r.target_type === "PRODUCT" ? "KUALITAS PRODUK" : "LAYANAN & PACKING",
-              evaluationInsight:
-                r.target_type === "PRODUCT"
-                  ? "Periksa spesifikasi dan nomor seri barang ke distributor terkait."
-                  : "Tingkatkan standar kehati-hatian staf gudang dalam pengemasan.",
-              replyText: r.reply?.text || null,
-            }));
-            setCriticalReviews(mapped);
-          }
-        }
-      })
-      .catch((err) => console.warn("Reviews load fallback:", err));
-
-    return () => {
-      isMounted = false;
-    };
-  }, []);
-
-  // Compute Active Orders
-  const newOrders = useMemo(() => {
-    return merchantOrdersByTab.MASUK || [];
-  }, [merchantOrdersByTab.MASUK]);
-
-  const inProgressOrders = useMemo(() => {
-    return merchantOrdersByTab.DIPROSES || [];
-  }, [merchantOrdersByTab.DIPROSES]);
-
-  const activeProducts = useMemo(() => {
-    return products.filter((p) => p.status === "ACTIVE");
-  }, [products]);
-
-  const lowStockItems = useMemo(() => {
-    return stocks.filter((s) => s.available <= s.minStockAlert);
-  }, [stocks]);
-
-  // Compute Pending Warranty & Returns
-  const pendingCases = useMemo(() => {
-    return cases.filter(
-      (c) =>
-        (c.caseType === "claim_product" || c.caseType === "return_product") &&
-        ["NEW", "IN_REVIEW", "PENDING_RESPONSE"].includes(c.mainStatus)
-    );
-  }, [cases]);
-
-  // Buyer Classification Helper
-  const getBuyerInfo = useCallback((order: MockMerchantOrder) => {
-    const isTech =
-      order.customerName?.toLowerCase().includes("teknisi") ||
-      order.customerName?.toLowerCase().includes("bengkel") ||
-      order.customerNote?.toLowerCase().includes("teknisi") ||
-      order.customerNote?.toLowerCase().includes("servis") ||
-      order.items.some((it) => it.quantity >= 3);
-
-    return isTech
-      ? {
-          type: "TECHNICIAN" as const,
-          label: "Mitra Teknisi",
-          desc: "Urgent Servis Lapangan",
-          badgeColor: "bg-blue-50 text-blue-700 border-blue-200",
-        }
-      : {
-          type: "RETAIL" as const,
-          label: "Konsumen Retail",
-          desc: "Pembeli Reguler",
-          badgeColor: "bg-slate-50 text-slate-700 border-slate-200",
-        };
-  }, []);
-
-  // Filtered Live Orders
-  const liveFilteredOrders = useMemo(() => {
-    const list = [...newOrders, ...inProgressOrders];
-    if (orderFilter === "NEW_ONLY") {
-      return list.filter((o) => o.status === "CONFIRMED" || newOrders.some((n) => n.id === o.id));
+      }
+      if (stockRes.status === "fulfilled" && Array.isArray(stockRes.value?.data)) {
+        setStockSummary(stockRes.value.data);
+      }
+    } catch {
+      // fallback gracefully
     }
-    if (orderFilter === "TECHNICIAN_ONLY") {
-      return list.filter((o) => getBuyerInfo(o).type === "TECHNICIAN");
-    }
-    return list;
-  }, [newOrders, inProgressOrders, orderFilter, getBuyerInfo]);
+  }, [syncBackendOrders]);
 
-  // Store status configuration
+  useEffect(() => {
+    loadAnalytics();
+  }, [loadAnalytics]);
+
   const statusConfig: Record<
     MerchantStoreStatus,
     { label: string; bg: string; text: string; dot: string }
   > = {
     ONLINE_ACCEPTING: {
-      label: "Buka — Menerima Pesanan",
+      label: "Buka - Menerima Pesanan",
       bg: "bg-emerald-50 border-emerald-200",
       text: "text-emerald-700",
       dot: "bg-emerald-500",
     },
     BUSY_DELAYED: {
-      label: "Sibuk — Antrean Packing",
+      label: "Sibuk - Antrean Pengemasan",
       bg: "bg-amber-50 border-amber-200",
       text: "text-amber-700",
       dot: "bg-amber-500",
@@ -286,1287 +101,570 @@ export default function MerchantDashboardPage() {
       dot: "bg-rose-500",
     },
   };
-
   const currentCfg = statusConfig[storeStatus];
 
-  // Dynamic Today & Yesterday Revenue from Database Orders
-  const { todayRevenue, revenueGrowthPercent } = useMemo(() => {
-    const todayStr = new Date().toISOString().slice(0, 10);
-    const yesterday = new Date();
-    yesterday.setDate(yesterday.getDate() - 1);
-    const yesterdayStr = yesterday.toISOString().slice(0, 10);
+  const getBuyerType = useCallback((order: MockMerchantOrder) => {
+    const isTech =
+      order.customerName?.toLowerCase().includes("teknisi") ||
+      order.customerName?.toLowerCase().includes("bengkel") ||
+      order.customerNote?.toLowerCase().includes("teknisi") ||
+      order.items.some((it) => it.quantity >= 3);
+    return isTech ? "TECHNICIAN" : "RETAIL";
+  }, []);
 
-    let todaySum = 0;
-    let yesterdaySum = 0;
-
-    merchantOrders.forEach((o) => {
-      if (o.status === "CANCELLED") return;
-      const dStr = (o.paidAt || o.createdAt || "").slice(0, 10);
-      if (dStr === todayStr) {
-        todaySum += o.totalAmount || 0;
-      } else if (dStr === yesterdayStr) {
-        yesterdaySum += o.totalAmount || 0;
+  // 1. Dynamic Sales Trend Chart Data
+  const salesChartData = useMemo(() => {
+    if (salesTimeframe === "7_DAYS") {
+      const dayNames = ["Min", "Sen", "Sel", "Rab", "Kam", "Jum", "Sab"];
+      const buckets: { label: string; dateStr: string; amount: number; orders: number }[] = [];
+      for (let i = 6; i >= 0; i--) {
+        const d = new Date();
+        d.setDate(d.getDate() - i);
+        buckets.push({
+          label: dayNames[d.getDay()],
+          dateStr: d.toISOString().slice(0, 10),
+          amount: 0,
+          orders: 0,
+        });
       }
-    });
-
-    const effectiveToday = todaySum > 0 ? todaySum : 2480000;
-    const effectiveYesterday = yesterdaySum > 0 ? yesterdaySum : 2170000;
-    const diff = effectiveToday - effectiveYesterday;
-    const growth =
-      effectiveYesterday > 0
-        ? Math.round((diff / effectiveYesterday) * 1000) / 10
-        : 14.2;
-
-    return {
-      todayRevenue: effectiveToday,
-      revenueGrowthPercent: growth >= 0 ? `+${growth}%` : `${growth}%`,
-    };
-  }, [merchantOrders]);
-
-  // Dynamic 7-Day Sales History computed from Merchant Orders
-  const dynamicSales7Days = useMemo(() => {
-    const dayNames = ["Min", "Sen", "Sel", "Rab", "Kam", "Jum", "Sab"];
-    const days: { label: string; dateStr: string; amount: number; orders: number }[] = [];
-
-    for (let i = 6; i >= 0; i--) {
-      const d = new Date();
-      d.setDate(d.getDate() - i);
-      days.push({
-        label: dayNames[d.getDay()],
-        dateStr: d.toISOString().slice(0, 10),
-        amount: 0,
-        orders: 0,
+      merchantOrders.forEach((o) => {
+        if (o.status === "CANCELLED" || o.paymentStatus === "PENDING" || o.paymentStatus === "FAILED" || o.paymentStatus === "EXPIRED") return;
+        const dt = (o.paidAt || o.createdAt || "").slice(0, 10);
+        const match = buckets.find((b) => b.dateStr === dt);
+        if (match) {
+          match.amount += o.totalAmount || 0;
+          match.orders += 1;
+        }
       });
+      const max = Math.max(...buckets.map((b) => b.amount), 1);
+      return buckets.map((b) => ({
+        ...b,
+        heightPct: b.amount > 0 ? Math.max(8, Math.round((b.amount / max) * 100)) : 4,
+        isPeak: b.amount === max && b.amount > 0,
+      }));
     }
 
-    merchantOrders.forEach((o) => {
-      if (o.status === "CANCELLED") return;
-      const orderDate = (o.paidAt || o.createdAt || "").slice(0, 10);
-      const match = days.find((d) => d.dateStr === orderDate);
-      if (match) {
-        match.amount += o.totalAmount || 0;
-        match.orders += 1;
-      }
-    });
-
-    const hasAnySales = days.some((d) => d.amount > 0);
-    if (!hasAnySales) {
-      return [
-        { label: "Sen", amount: 1450000, orders: 12, height: "45%", isPeak: false },
-        { label: "Sel", amount: 2100000, orders: 18, height: "65%", isPeak: false },
-        { label: "Rab", amount: 1850000, orders: 15, height: "55%", isPeak: false },
-        { label: "Kam", amount: 2750000, orders: 24, height: "85%", isPeak: false },
-        { label: "Jum", amount: 2400000, orders: 20, height: "75%", isPeak: false },
-        { label: "Sab", amount: 3200000, orders: 28, height: "100%", isPeak: true },
-        { label: "Min", amount: 1980000, orders: 16, height: "60%", isPeak: false },
-      ];
-    }
-
-    const maxAmount = Math.max(...days.map((d) => d.amount), 1);
-    return days.map((d) => ({
-      label: d.label,
-      amount: d.amount,
-      orders: d.orders,
-      height: Math.max(8, Math.round((d.amount / maxAmount) * 100)) + "%",
-      isPeak: d.amount === maxAmount && d.amount > 0,
-    }));
-  }, [merchantOrders]);
-
-  // Dynamic 30-Day Sales History grouped into weekly buckets
-  const dynamicSales30Days = useMemo(() => {
     const weeks = [
-      { label: "Mgg 1", minDays: 21, maxDays: 28, amount: 0, orders: 0 },
-      { label: "Mgg 2", minDays: 14, maxDays: 21, amount: 0, orders: 0 },
-      { label: "Mgg 3", minDays: 7, maxDays: 14, amount: 0, orders: 0 },
-      { label: "Mgg 4", minDays: 0, maxDays: 7, amount: 0, orders: 0 },
+      { label: "Minggu 1", minDays: 21, maxDays: 30, amount: 0, orders: 0 },
+      { label: "Minggu 2", minDays: 14, maxDays: 21, amount: 0, orders: 0 },
+      { label: "Minggu 3", minDays: 7, maxDays: 14, amount: 0, orders: 0 },
+      { label: "Minggu 4", minDays: 0, maxDays: 7, amount: 0, orders: 0 },
     ];
-
-    const now = Date.now();
+    const nowMs = Date.now();
     merchantOrders.forEach((o) => {
-      if (o.status === "CANCELLED") return;
-      const orderTime = new Date(o.paidAt || o.createdAt).getTime();
-      const diffDays = Math.floor((now - orderTime) / (1000 * 60 * 60 * 24));
+      if (o.status === "CANCELLED" || o.paymentStatus === "PENDING" || o.paymentStatus === "FAILED" || o.paymentStatus === "EXPIRED") return;
+      const diffDays = Math.floor((nowMs - new Date(o.paidAt || o.createdAt).getTime()) / (1000 * 60 * 60 * 24));
       const target = weeks.find((w) => diffDays >= w.minDays && diffDays < w.maxDays);
       if (target) {
         target.amount += o.totalAmount || 0;
         target.orders += 1;
       }
     });
-
-    const hasAnySales = weeks.some((w) => w.amount > 0);
-    if (!hasAnySales) {
-      return [
-        { label: "Mgg 1", amount: 13800000, orders: 110, height: "70%", isPeak: false },
-        { label: "Mgg 2", amount: 14500000, orders: 122, height: "75%", isPeak: false },
-        { label: "Mgg 3", amount: 16200000, orders: 138, height: "95%", isPeak: true },
-        { label: "Mgg 4", amount: 15730000, orders: 130, height: "88%", isPeak: false },
-      ];
-    }
-
-    const maxAmount = Math.max(...weeks.map((w) => w.amount), 1);
+    const max = Math.max(...weeks.map((w) => w.amount), 1);
     return weeks.map((w) => ({
-      label: w.label,
-      amount: w.amount,
-      orders: w.orders,
-      height: Math.max(8, Math.round((w.amount / maxAmount) * 100)) + "%",
-      isPeak: w.amount === maxAmount && w.amount > 0,
+      ...w,
+      heightPct: w.amount > 0 ? Math.max(8, Math.round((w.amount / max) * 100)) : 4,
+      isPeak: w.amount === max && w.amount > 0,
     }));
-  }, [merchantOrders]);
+  }, [merchantOrders, salesTimeframe]);
 
-  const currentChartData = salesTimeframe === "7_DAYS" ? dynamicSales7Days : dynamicSales30Days;
-  const currentTotalSales = currentChartData.reduce((acc, curr) => acc + curr.amount, 0);
-  const currentAvgSales = Math.round(currentTotalSales / currentChartData.length);
+  const periodTotalSales = salesChartData.reduce((s, b) => s + b.amount, 0);
+  const periodOrderCount = salesChartData.reduce((s, b) => s + b.orders, 0);
 
-  // Dynamic Top 5 Best Selling Items from Database Orders & Catalog
-  const topProducts = useMemo(() => {
-    const productStats = new Map<
-      string,
-      { title: string; sold: number; revenue: number; stockLeft: number }
-    >();
+  // 2. Order Status Funnel Data
+  const orderFunnel = useMemo(() => {
+    const stages = [
+      { label: "Belum Bayar", count: merchantOrdersByTab.BELUM_BAYAR?.length || 0, color: "bg-amber-500" },
+      { label: "Masuk (Siap Proses)", count: merchantOrdersByTab.MASUK.length, color: "bg-[#0F4C81]" },
+      { label: "Diproses / Dikemas", count: merchantOrdersByTab.DIPROSES.length, color: "bg-blue-500" },
+      { label: "Dikirim Kurir", count: merchantOrdersByTab.DIKIRIM.length, color: "bg-purple-500" },
+      { label: "Tiba di Tujuan", count: merchantOrdersByTab.TIBA.length, color: "bg-teal-500" },
+      { label: "Selesai", count: merchantOrdersByTab.SELESAI.length, color: "bg-emerald-500" },
+      { label: "Dibatalkan", count: merchantOrdersByTab.BATAL.length, color: "bg-rose-500" },
+    ];
+    const maxCount = Math.max(1, ...stages.map((s) => s.count));
+    return stages.map((s) => ({
+      ...s,
+      widthPct: s.count > 0 ? Math.max(6, Math.round((s.count / maxCount) * 100)) : 0,
+    }));
+  }, [merchantOrdersByTab]);
 
-    // Seed from catalog products & stocks
-    products.forEach((p) => {
-      const stock = stocks.find((s) => s.productId === p.id);
-      productStats.set(p.id, {
-        title: p.title,
-        sold: 0,
-        revenue: 0,
-        stockLeft: stock ? stock.available : 10,
-      });
-    });
+  // 3. Inventory Sold vs Available Chart & Top Products
+  const stockStats = useMemo(() => {
+    const totalAvailable = stockSummary.reduce((sum, s) => sum + (s.available_qty || 0), 0);
+    const totalSold = stockSummary.reduce((sum, s) => sum + (s.sold_qty || 0), 0);
+    const criticalCount = stockSummary.filter((s) => s.available_qty <= 5).length;
 
-    // Tally from orders
+    const topItems = [...stockSummary]
+      .sort((a, b) => b.sold_qty - a.sold_qty || a.available_qty - b.available_qty)
+      .slice(0, 5);
+    const maxItemVol = Math.max(1, ...topItems.map((i) => Math.max(i.sold_qty, i.available_qty)));
+
+    return { totalAvailable, totalSold, criticalCount, topItems, maxItemVol };
+  }, [stockSummary]);
+
+  // 4. Buyer Segmentation (Mitra Teknisi vs Konsumen Retail)
+  const buyerSplit = useMemo(() => {
+    let tech = 0;
+    let retail = 0;
     merchantOrders.forEach((o) => {
       if (o.status === "CANCELLED") return;
-      (o.items || []).forEach((it) => {
-        const existing = productStats.get(it.productId) || {
-          title: it.title,
-          sold: 0,
-          revenue: 0,
-          stockLeft: 10,
-        };
-        existing.sold += it.quantity || 1;
-        existing.revenue += it.subtotal || (it.unitPrice || 0) * (it.quantity || 1);
-        productStats.set(it.productId, existing);
-      });
+      if (getBuyerType(o) === "TECHNICIAN") tech += 1;
+      else retail += 1;
     });
+    const total = tech + retail;
+    const techPct = total > 0 ? Math.round((tech / total) * 100) : 0;
+    return { tech, retail, total, techPct, retailPct: total > 0 ? 100 - techPct : 0 };
+  }, [merchantOrders, getBuyerType]);
 
-    const sorted = Array.from(productStats.values()).sort((a, b) => b.sold - a.sold);
-    if (sorted.some((p) => p.sold > 0)) {
-      return sorted.slice(0, 5);
-    }
-
-    // Baseline fallback if orders are fresh
-    return [
-      { title: "Kompresor AC 1 PK Inverter R32", sold: 42, revenue: 18900000, stockLeft: 14 },
-      { title: "Pipa Tembaga Roll 1/4\" + 3/8\" (30m)", sold: 38, revenue: 11400000, stockLeft: 8 },
-      { title: "Kapasitor Dual 35+5 uF OEM", sold: 31, revenue: 2170000, stockLeft: 4 },
-      { title: "Modul PCB Universal Multi-Inverter", sold: 26, revenue: 7280000, stockLeft: 12 },
-      { title: "Freon R410a Tabung 3 Kg Murni", sold: 22, revenue: 5500000, stockLeft: 19 },
-    ];
-  }, [products, stocks, merchantOrders]);
-
-  // Dynamic Buyer Proportion (Mitra Teknisi vs Konsumen Retail)
-  const buyerRatio = useMemo(() => {
-    let techCount = 0;
-    let retailCount = 0;
-
-    merchantOrders.forEach((o) => {
-      if (getBuyerInfo(o).type === "TECHNICIAN") {
-        techCount++;
-      } else {
-        retailCount++;
-      }
+  // 5. Star Rating Distribution (1-5) & After-Sales Claims Chart
+  const ratingDistribution = useMemo(() => {
+    const counts: Record<number, number> = { 5: 0, 4: 0, 3: 0, 2: 0, 1: 0 };
+    reviews.forEach((r) => {
+      const star = Math.min(5, Math.max(1, Math.round(Number(r.rating) || 0)));
+      counts[star] = (counts[star] || 0) + 1;
     });
+    const total = reviews.length;
+    return [5, 4, 3, 2, 1].map((star) => ({
+      star,
+      count: counts[star] || 0,
+      pct: total > 0 ? Math.round(((counts[star] || 0) / total) * 100) : 0,
+    }));
+  }, [reviews]);
 
-    const total = techCount + retailCount;
-    if (total === 0) {
-      return {
-        techOrders: 148,
-        retailOrders: 107,
-        techPercent: 58,
-        retailPercent: 42,
-      };
-    }
+  const afterSalesStats = useMemo(() => {
+    const merchantCases = cases.filter((c) => c.organizationType === "MERCHANT");
+    const pending = merchantCases.filter((c) => ["SUBMITTED", "UNDER_REVIEW", "AWAITING_RETURN", "IN_RESOLUTION"].includes(c.mainStatus)).length;
+    const completed = merchantCases.filter((c) => c.mainStatus === "COMPLETED").length;
+    const rejected = merchantCases.filter((c) => c.mainStatus === "REJECTED").length;
+    return { total: merchantCases.length, pending, completed, rejected };
+  }, [cases]);
 
-    const techPercent = Math.round((techCount / total) * 100);
-    return {
-      techOrders: techCount,
-      retailOrders: retailCount,
-      techPercent,
-      retailPercent: 100 - techPercent,
-    };
-  }, [merchantOrders, getBuyerInfo]);
-
-  // Dynamic Review Metrics
-  const storeRating = reviewSummary?.business_average_rating ?? 4.8;
-  const productRating = reviewSummary?.item_average_rating ?? 4.9;
-  const totalReviewsCount = reviewSummary?.total_reviews ?? 134;
-
-  // Quick Confirm Order Action
-  const handleQuickConfirm = (order: MockMerchantOrder) => {
-    merchantProcessOrder(order.id);
-    setToastMessage(`Pesanan #${order.orderNumber} berhasil dikonfirmasi dan masuk antrean packing!`);
-  };
-
-  // Reply Review Action
-  const handleReplyReviewSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!replyModalTarget || !replyInputText.trim()) return;
-
-    try {
-      setIsSubmittingReply(true);
-      await afterSalesApi.business.replyReview(replyModalTarget.id, {
-        text: replyInputText.trim(),
-      });
-
-      setCriticalReviews((prev) =>
-        prev.map((r) =>
-          r.id === replyModalTarget.id ? { ...r, replyText: replyInputText.trim() } : r
-        )
-      );
-
-      setToastMessage("Tanggapan resmi ulasan berhasil dipublikasikan.");
-      setReplyModalTarget(null);
-      setReplyInputText("");
-    } catch {
-      // Local optimistic update if API unavailable
-      setCriticalReviews((prev) =>
-        prev.map((r) =>
-          r.id === replyModalTarget.id ? { ...r, replyText: replyInputText.trim() } : r
-        )
-      );
-      setToastMessage("Tanggapan tersimpan di sistem toko.");
-      setReplyModalTarget(null);
-      setReplyInputText("");
-    } finally {
-      setIsSubmittingReply(false);
-    }
-  };
-
-  // Total Urgent Action Counter
-  const totalAlerts =
-    newOrders.length + pendingCases.length + (lowStockItems.length > 0 ? 1 : 0);
+  const storeRating = reviewSummary?.business_average_rating ?? 0;
+  const productRating = reviewSummary?.item_average_rating ?? 0;
 
   return (
-    <div className="min-h-screen bg-slate-50/50 pb-20 font-body">
-      {/* ========================================================================= */}
-      {/* 1. TOP HEADER & OPERATIONAL STORE CONTROLS                                 */}
-      {/* ========================================================================= */}
-      <div className="bg-white border-b border-slate-200 sticky top-0 z-20 backdrop-blur-md bg-white/95">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-3.5">
-          <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-4">
-            <div>
-              <div className="flex items-center gap-2">
-                <span className="p-1.5 rounded-xl bg-primary/10 text-primary">
-                  <Storefront size={22} weight="bold" />
-                </span>
-                <h1 className="text-lg sm:text-xl font-bold text-slate-900 font-heading">
-                  Toko Suku Cadang Sejuk Abadi
-                </h1>
-                <Badge variant="neutral" size="sm" className="hidden sm:inline-flex font-mono">
-                  #MCH-8821
-                </Badge>
-                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">
-                  <CheckCircle size={12} weight="fill" />
-                  <span>Mitra Terverifikasi</span>
-                </span>
-              </div>
-              <p className="text-xs text-slate-500 mt-0.5">
-                Pusat Suku Cadang Resmi Pendingin &amp; Kelistrikan • Wilayah Layanan Jabodetabek
-              </p>
+    <div className="min-h-screen bg-slate-50/50 pb-20 font-body space-y-6">
+      {/* Top Operational Store Controls */}
+      <div className="bg-white border-b border-slate-200 sticky top-0 z-20 backdrop-blur-md">
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-3.5 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+          <div>
+            <div className="flex items-center gap-2 flex-wrap">
+              <span className="p-1.5 rounded-xl bg-sky-50 text-[#0F4C81] border border-sky-200">
+                <Storefront size={20} weight="bold" />
+              </span>
+              <h1 className="text-lg sm:text-xl font-bold text-slate-900 font-heading">
+                Dasbor Analitik Toko
+              </h1>
+              <Badge variant="neutral" size="sm" className="font-mono">
+                #MCH-8821
+              </Badge>
+              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">
+                <CheckCircle size={12} weight="fill" />
+                <span>Mitra Terverifikasi</span>
+              </span>
             </div>
-
-            {/* Store Status Toggle & Quick Refresh */}
-            <div className="flex items-center gap-2.5 shrink-0">
-              <div
-                className={`inline-flex items-center gap-2 px-3 py-1.5 rounded-xl border text-xs font-semibold ${currentCfg.bg} ${currentCfg.text}`}
-              >
-                <span className={`w-2 h-2 rounded-full ${currentCfg.dot} animate-pulse`} />
-                <span>{currentCfg.label}</span>
-              </div>
-
-              <select
-                value={storeStatus}
-                onChange={(e) => {
-                  const val = e.target.value as MerchantStoreStatus;
-                  updateStoreStatus(val);
-                  setToastMessage(`Status operasional diubah menjadi: ${statusConfig[val].label}`);
-                }}
-                className="text-xs bg-white border border-slate-300 rounded-xl px-2.5 py-1.5 font-bold text-slate-700 hover:border-slate-400 focus:outline-none focus:ring-2 focus:ring-primary/20 cursor-pointer shadow-2xs"
-              >
-                <option value="ONLINE_ACCEPTING">Buka (Normal)</option>
-                <option value="BUSY_DELAYED">Mode Sibuk</option>
-                <option value="TEMPORARY_CLOSED">Tutup Toko</option>
-              </select>
-
-              <button
-                type="button"
-                onClick={async () => {
-                  await syncBackendOrders();
-                  setToastMessage("Data pesanan toko disinkronkan.");
-                }}
-                className="p-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-600 hover:text-slate-900 transition shadow-2xs cursor-pointer"
-                title="Sinkronkan data backend"
-              >
-                <ArrowsClockwise size={16} />
-              </button>
-            </div>
+            <p className="text-xs text-slate-500 mt-0.5">
+              Visualisasi kinerja penjualan, arus pesanan, perputaran stok batch, dan reputasi toko secara menyeluruh.
+            </p>
           </div>
 
-          {/* ========================================================================= */}
-          {/* 2. DUAL TAB NAVIGATION: OPERASIONAL VS ANALITIK & EVALUASI               */}
-          {/* ========================================================================= */}
-          <div className="flex items-center gap-2 pt-3 border-t border-slate-100 mt-3">
-            <button
-              type="button"
-              onClick={() => setActiveTab("OPERATIONAL")}
-              className={`flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold transition cursor-pointer ${
-                activeTab === "OPERATIONAL"
-                  ? "bg-primary text-white shadow-xs"
-                  : "bg-slate-100/80 text-slate-600 hover:bg-slate-200/70 hover:text-slate-900"
-              }`}
+          <div className="flex items-center gap-2.5 flex-wrap">
+            <div className={`inline-flex items-center gap-2 px-3 py-1.5 rounded-xl border text-xs font-semibold ${currentCfg.bg} ${currentCfg.text}`}>
+              <span className={`w-2 h-2 rounded-full ${currentCfg.dot}`} />
+              <span>{currentCfg.label}</span>
+            </div>
+
+            <select
+              value={storeStatus}
+              onChange={(e) => {
+                const val = e.target.value as MerchantStoreStatus;
+                updateStoreStatus(val);
+                setToastMessage(`Status operasional toko diubah: ${statusConfig[val].label}`);
+              }}
+              className="text-xs bg-white border border-slate-300 rounded-xl px-2.5 py-1.5 font-bold text-slate-700 cursor-pointer"
             >
-              <ClipboardText size={16} weight={activeTab === "OPERATIONAL" ? "fill" : "bold"} />
-              <span>Operasional Hari Ini</span>
-              {totalAlerts > 0 && (
-                <span
-                  className={`text-[10px] px-2 py-0.2 rounded-full font-extrabold ${
-                    activeTab === "OPERATIONAL"
-                      ? "bg-white/20 text-white"
-                      : "bg-rose-500 text-white"
-                  }`}
-                >
-                  {totalAlerts}
-                </span>
-              )}
-            </button>
+              <option value="ONLINE_ACCEPTING">Buka (Normal)</option>
+              <option value="BUSY_DELAYED">Mode Sibuk</option>
+              <option value="TEMPORARY_CLOSED">Tutup Toko</option>
+            </select>
 
             <button
               type="button"
-              onClick={() => setActiveTab("ANALYTICS")}
-              className={`flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold transition cursor-pointer ${
-                activeTab === "ANALYTICS"
-                  ? "bg-primary text-white shadow-xs"
-                  : "bg-slate-100/80 text-slate-600 hover:bg-slate-200/70 hover:text-slate-900"
-              }`}
+              onClick={loadAnalytics}
+              className="p-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 transition cursor-pointer"
+              title="Muat ulang data analitik"
             >
-              <Star size={16} weight={activeTab === "ANALYTICS" ? "fill" : "bold"} />
-              <span>Analitik &amp; Evaluasi Toko</span>
-              {criticalReviews.length > 0 && (
-                <span
-                  className={`text-[10px] px-2 py-0.2 rounded-full font-extrabold ${
-                    activeTab === "ANALYTICS"
-                      ? "bg-white/20 text-white"
-                      : "bg-amber-500 text-white"
-                  }`}
-                >
-                  {criticalReviews.length} Evaluasi
-                </span>
-              )}
+              <ArrowsClockwise size={16} className={isLoadingBackend ? "animate-spin text-[#0F4C81]" : ""} />
             </button>
           </div>
         </div>
       </div>
 
-      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 pt-6 space-y-6">
-        <AnimatePresence mode="wait">
-          {/* ========================================================================= */}
-          {/* TAB 1: OPERASIONAL HARI INI (REAL-TIME WORK DESK)                        */}
-          {/* ========================================================================= */}
-          {activeTab === "OPERATIONAL" && (
-            <motion.div
-              key="tab-operational"
-              initial={{ opacity: 0, y: 6 }}
-              animate={{ opacity: 1, y: 0 }}
-              exit={{ opacity: 0, y: -6 }}
-              transition={{ duration: 0.2 }}
-              className="space-y-6"
-            >
-              {/* ACTION CENTER / URGENT ATTENTION BAR */}
-              <div className="space-y-2.5">
-                {newOrders.length > 0 && (
-                  <div className="p-4 rounded-2xl bg-gradient-to-r from-blue-500/10 via-blue-500/5 to-transparent border border-blue-300 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-xs">
-                    <div className="flex items-center gap-3">
-                      <div className="p-2.5 bg-blue-600 text-white rounded-xl shrink-0 shadow-xs">
-                        <ClipboardText size={20} weight="bold" />
-                      </div>
-                      <div>
-                        <div className="flex items-center gap-2">
-                          <h3 className="text-sm font-bold text-slate-900 font-display">
-                            {newOrders.length} Pesanan Baru Menunggu Konfirmasi!
-                          </h3>
-                          <span className="px-2 py-0.5 rounded-full bg-blue-100 text-blue-800 text-[10px] font-extrabold">
-                            SLA 12 Jam Toko
-                          </span>
-                        </div>
-                        <p className="text-xs text-slate-600 mt-0.5">
-                          Konfirmasi pesanan segera agar sistem dapat memicu antrean pengambilan suku cadang dan kurir penjemputan.
-                        </p>
-                      </div>
-                    </div>
-                    <Link href="/merchant/orders">
-                      <Button variant="primary" size="sm" className="whitespace-nowrap flex items-center gap-1.5 shadow-xs">
-                        <span>Tinjau Semua Pesanan</span>
-                        <ArrowRight size={14} />
-                      </Button>
-                    </Link>
-                  </div>
-                )}
-
-                {pendingCases.length > 0 && (
-                  <div className="p-4 rounded-2xl bg-gradient-to-r from-purple-500/10 via-purple-500/5 to-transparent border border-purple-300 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-xs">
-                    <div className="flex items-center gap-3">
-                      <div className="p-2.5 bg-purple-600 text-white rounded-xl shrink-0 shadow-xs">
-                        <ShieldCheck size={20} weight="bold" />
-                      </div>
-                      <div>
-                        <div className="flex items-center gap-2">
-                          <h3 className="text-sm font-bold text-slate-900 font-display">
-                            {pendingCases.length} Tiket Klaim Garansi &amp; Retur Membutuhkan Respon
-                          </h3>
-                          <span className="px-2 py-0.5 rounded-full bg-purple-100 text-purple-800 text-[10px] font-extrabold">
-                            Purnajual
-                          </span>
-                        </div>
-                        <p className="text-xs text-slate-600 mt-0.5">
-                          Pelanggan atau teknisi mengajukan verifikasi fisik barang. Berikan keputusan atau solusi sebelum jatuh tempo.
-                        </p>
-                      </div>
-                    </div>
-                    <Link href="/merchant/warranty?tab=claims">
-                      <Button variant="outline" size="sm" className="whitespace-nowrap flex items-center gap-1.5 bg-white text-purple-700 border-purple-300 hover:bg-purple-50">
-                        <span>Buka Klaim Garansi</span>
-                        <ArrowRight size={14} />
-                      </Button>
-                    </Link>
-                  </div>
-                )}
-
-                {lowStockItems.length > 0 && (
-                  <div className="p-4 rounded-2xl bg-gradient-to-r from-amber-500/10 via-amber-500/5 to-transparent border border-amber-300 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-xs">
-                    <div className="flex items-center gap-3">
-                      <div className="p-2.5 bg-amber-500 text-white rounded-xl shrink-0 shadow-xs">
-                        <Warning size={20} weight="bold" />
-                      </div>
-                      <div>
-                        <h3 className="text-sm font-bold text-slate-900 font-display">
-                          Peringatan Buffer Stok: {lowStockItems.length} Suku Cadang di Bawah Batas Aman!
-                        </h3>
-                        <p className="text-xs text-slate-600 mt-0.5 line-clamp-1">
-                          {lowStockItems.map((i) => `${i.title} (Sisa ${i.available} ${i.unit})`).join(" • ")}
-                        </p>
-                      </div>
-                    </div>
-                    <Link href="/merchant/products">
-                      <Button variant="outline" size="sm" className="whitespace-nowrap flex items-center gap-1.5 bg-white text-amber-800 border-amber-300 hover:bg-amber-50">
-                        <span>Kelola Stok Produk</span>
-                        <ArrowRight size={14} />
-                      </Button>
-                    </Link>
-                  </div>
-                )}
-
-                {totalAlerts === 0 && (
-                  <div className="p-3.5 rounded-2xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs flex items-center justify-between gap-3">
-                    <div className="flex items-center gap-2.5 font-medium">
-                      <CheckCircle size={18} weight="fill" className="text-emerald-600 shrink-0" />
-                      <span>
-                        <strong>Operasional Toko Optimal:</strong> Seluruh pesanan telah diproses dan tidak ada tiket klaim tertunda.
-                      </span>
-                    </div>
-                    <span className="text-[11px] text-emerald-600 font-bold">Siap Menerima Order Baru</span>
-                  </div>
-                )}
-              </div>
-
-              {/* S-PAY BALANCE SETTLEMENT CARD */}
+      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 space-y-6">
+        {/* Quick Links Bar */}
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+          <Link href="/merchant/orders" className="p-3.5 rounded-2xl bg-white border border-slate-200 hover:border-[#0F4C81] transition flex items-center justify-between gap-3">
+            <div className="flex items-center gap-3">
+              <span className="p-2 rounded-xl bg-sky-50 text-[#0F4C81]">
+                <ClipboardText size={18} weight="bold" />
+              </span>
               <div>
-                <SPayBalanceCard
-                  balance={merchantSPay ? merchantSPay.available_idr : (spaySummary.withdrawableBalance || 0)}
-                  ownerType="MERCHANT"
-                  organizationName="Toko Suku Cadang Sejuk Abadi"
-                  subtitle="Settlement Penjualan Suku Cadang"
-                  detailHref="/merchant/spay"
-                  isBalanceVisible={isBalanceVisible}
-                  onToggleVisibility={toggleBalanceVisibility}
-                />
+                <p className="text-xs font-bold text-slate-900">Kelola Pesanan Toko</p>
+                <p className="text-[11px] text-slate-500">
+                  {merchantOrdersByTab.MASUK.length} baru masuk • {merchantOrdersByTab.DIPROSES.length} diproses
+                </p>
+              </div>
+            </div>
+            <ArrowRight size={15} className="text-slate-400" />
+          </Link>
+
+          <Link href="/merchant/stocks" className="p-3.5 rounded-2xl bg-white border border-slate-200 hover:border-[#0F4C81] transition flex items-center justify-between gap-3">
+            <div className="flex items-center gap-3">
+              <span className="p-2 rounded-xl bg-amber-50 text-amber-700">
+                <Stack size={18} weight="bold" />
+              </span>
+              <div>
+                <p className="text-xs font-bold text-slate-900">Manajemen Stok Batch</p>
+                <p className="text-[11px] text-slate-500">
+                  {stockStats.criticalCount} varian stok kritis • {stockStats.totalAvailable} unit tersedia
+                </p>
+              </div>
+            </div>
+            <ArrowRight size={15} className="text-slate-400" />
+          </Link>
+
+          <Link href="/merchant/reports" className="p-3.5 rounded-2xl bg-white border border-slate-200 hover:border-[#0F4C81] transition flex items-center justify-between gap-3">
+            <div className="flex items-center gap-3">
+              <span className="p-2 rounded-xl bg-emerald-50 text-emerald-700">
+                <FileText size={18} weight="bold" />
+              </span>
+              <div>
+                <p className="text-xs font-bold text-slate-900">Laporan Penjualan Lengkap</p>
+                <p className="text-[11px] text-slate-500">Harian, bulanan, per produk &amp; unduh CSV</p>
+              </div>
+            </div>
+            <ArrowRight size={15} className="text-slate-400" />
+          </Link>
+        </div>
+
+        {/* S-Pay Balance Card */}
+        <SPayBalanceCard
+          balance={merchantSPay ? merchantSPay.available_idr : spaySummary.withdrawableBalance || 0}
+          ownerType="MERCHANT"
+          organizationName="Toko Suku Cadang Resmi"
+          subtitle="Saldo Penjualan & Pencairan Toko"
+          detailHref="/merchant/spay"
+          isBalanceVisible={isBalanceVisible}
+          onToggleVisibility={toggleBalanceVisibility}
+        />
+
+        {/* 4 Summary KPI Cards */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+          <div className="bg-white rounded-2xl p-4 sm:p-5 border border-slate-200 shadow-2xs">
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-bold text-slate-500">Omzet Periode Grafik</span>
+              <span className="p-2 rounded-xl bg-emerald-50 text-emerald-600">
+                <CurrencyCircleDollar size={18} weight="bold" />
+              </span>
+            </div>
+            <p className="text-2xl font-black text-slate-900 font-mono mt-2">
+              Rp {periodTotalSales.toLocaleString("id-ID")}
+            </p>
+            <p className="text-[11px] text-slate-500 mt-1">{periodOrderCount} pesanan lunas tercatat</p>
+          </div>
+
+          <div className="bg-white rounded-2xl p-4 sm:p-5 border border-slate-200 shadow-2xs">
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-bold text-slate-500">Unit Terjual &amp; Stok Aktif</span>
+              <span className="p-2 rounded-xl bg-sky-50 text-[#0F4C81]">
+                <Package size={18} weight="bold" />
+              </span>
+            </div>
+            <p className="text-2xl font-black text-[#0F4C81] font-heading mt-2">
+              {stockStats.totalSold} <span className="text-xs font-semibold text-slate-500">Terjual</span>
+            </p>
+            <p className="text-[11px] text-slate-500 mt-1">
+              Sisa {stockStats.totalAvailable} unit di {products.length} katalog
+            </p>
+          </div>
+
+          <div className="bg-white rounded-2xl p-4 sm:p-5 border border-slate-200 shadow-2xs">
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-bold text-slate-500">Antrean Pesanan Aktif</span>
+              <span className="p-2 rounded-xl bg-blue-50 text-blue-600">
+                <ClipboardText size={18} weight="bold" />
+              </span>
+            </div>
+            <p className="text-2xl font-black text-slate-900 font-heading mt-2">
+              {merchantOrdersByTab.MASUK.length + merchantOrdersByTab.DIPROSES.length}{" "}
+              <span className="text-xs font-semibold text-slate-500">Pesanan</span>
+            </p>
+            <p className="text-[11px] text-slate-500 mt-1">
+              {merchantOrdersByTab.MASUK.length} menunggu konfirmasi toko
+            </p>
+          </div>
+
+          <div className="bg-white rounded-2xl p-4 sm:p-5 border border-slate-200 shadow-2xs">
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-bold text-slate-500">Penilaian Toko &amp; Produk</span>
+              <span className="p-2 rounded-xl bg-amber-50 text-amber-600">
+                <Star size={18} weight="fill" />
+              </span>
+            </div>
+            <div className="flex items-baseline gap-2 mt-2">
+              <span className="text-2xl font-black text-slate-900 font-heading">
+                {storeRating > 0 ? storeRating.toFixed(1) : "-"}
+              </span>
+              <span className="text-xs font-bold text-slate-500">/ 5.0</span>
+            </div>
+            <p className="text-[11px] text-slate-500 mt-1">
+              Produk: {productRating > 0 ? productRating.toFixed(1) : "-"} • {reviews.length} total ulasan
+            </p>
+          </div>
+        </div>
+
+        {/* ROW 1: Sales Trend Bar Chart + Order Status Funnel Chart */}
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+          {/* Panel 1: Sales Trend */}
+          <div className="lg:col-span-7 bg-white rounded-2xl p-5 border border-slate-200 shadow-2xs space-y-4">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-3 border-b border-slate-100">
+              <div className="flex items-center gap-2">
+                <span className="p-2 rounded-xl bg-sky-50 text-[#0F4C81]">
+                  <TrendUp size={18} weight="bold" />
+                </span>
+                <div>
+                  <h2 className="text-sm font-bold text-slate-900">Visualisasi Tren Pendapatan Toko</h2>
+                  <p className="text-[11px] text-slate-500">Perbandingan omzet dan volume transaksi per periode</p>
+                </div>
               </div>
 
-              {/* 4 PRIMARY METRICS CARDS */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-                <div className="bg-white rounded-2xl p-4 sm:p-5 border border-slate-200/80 shadow-xs relative overflow-hidden">
-                  <div className="flex items-center justify-between">
-                    <span className="text-xs font-bold text-slate-500">Pendapatan Hari Ini</span>
-                    <span className="p-2 rounded-xl bg-emerald-50 text-emerald-600">
-                      <CurrencyCircleDollar size={20} weight="bold" />
+              <div className="flex items-center gap-1 bg-slate-100 p-1 rounded-xl shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setSalesTimeframe("7_DAYS")}
+                  className={`px-3 py-1 rounded-lg text-xs font-bold transition cursor-pointer ${
+                    salesTimeframe === "7_DAYS" ? "bg-white text-[#0F4C81] shadow-2xs" : "text-slate-600"
+                  }`}
+                >
+                  7 Hari
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSalesTimeframe("30_DAYS")}
+                  className={`px-3 py-1 rounded-lg text-xs font-bold transition cursor-pointer ${
+                    salesTimeframe === "30_DAYS" ? "bg-white text-[#0F4C81] shadow-2xs" : "text-slate-600"
+                  }`}
+                >
+                  30 Hari
+                </button>
+              </div>
+            </div>
+
+            <div className="h-52 flex items-end justify-between gap-3 pt-6 pb-2 px-2 border-b border-slate-100">
+              {salesChartData.map((bar, idx) => (
+                <div key={idx} className="flex-1 flex flex-col items-center justify-end h-full gap-1.5 group">
+                  <div className="opacity-0 group-hover:opacity-100 transition-opacity text-center pointer-events-none">
+                    <span className="block text-[10px] font-mono font-bold text-[#0F4C81] bg-sky-50 px-1.5 py-0.5 rounded whitespace-nowrap">
+                      Rp {bar.amount.toLocaleString("id-ID")}
                     </span>
+                    <span className="text-[9px] text-slate-500">{bar.orders} order</span>
                   </div>
-                  <div className="mt-2.5">
-                    <div className="text-2xl font-black text-slate-900 font-heading">
-                      Rp {todayRevenue.toLocaleString("id-ID")}
-                    </div>
-                    <div className="flex items-center gap-1.5 text-xs text-emerald-600 mt-1 font-bold">
-                      <ArrowUpRight size={14} weight="bold" />
-                      <span>{revenueGrowthPercent} vs kemarin</span>
-                    </div>
-                  </div>
-                </div>
-
-                <div className="bg-white rounded-2xl p-4 sm:p-5 border border-slate-200/80 shadow-xs relative overflow-hidden">
-                  <div className="flex items-center justify-between">
-                    <span className="text-xs font-bold text-slate-500">Pesanan Aktif Diproses</span>
-                    <span className="p-2 rounded-xl bg-blue-50 text-primary">
-                      <ClipboardText size={20} weight="bold" />
-                    </span>
-                  </div>
-                  <div className="mt-2.5 flex items-baseline justify-between">
-                    <div className="text-2xl font-black text-slate-900 font-heading">
-                      {newOrders.length + inProgressOrders.length}{" "}
-                      <span className="text-xs font-normal text-slate-500">Pesanan</span>
-                    </div>
-                    {newOrders.length > 0 && (
-                      <span className="px-2 py-0.5 rounded-full bg-rose-100 text-rose-700 text-xs font-black">
-                        {newOrders.length} Baru
-                      </span>
-                    )}
-                  </div>
-                  <div className="text-xs text-slate-500 mt-1">
-                    {inProgressOrders.length} sedang dalam picking &amp; packing
-                  </div>
-                </div>
-
-                <div className="bg-white rounded-2xl p-4 sm:p-5 border border-slate-200/80 shadow-xs relative overflow-hidden">
-                  <div className="flex items-center justify-between">
-                    <span className="text-xs font-bold text-slate-500">Katalog Produk Aktif</span>
-                    <span className="p-2 rounded-xl bg-amber-50 text-amber-600">
-                      <Package size={20} weight="bold" />
-                    </span>
-                  </div>
-                  <div className="mt-2.5">
-                    <div className="text-2xl font-black text-slate-900 font-heading">
-                      {activeProducts.length}{" "}
-                      <span className="text-xs font-normal text-slate-500">Produk</span>
-                    </div>
-                    <div className="text-xs text-slate-500 mt-1">
-                      Total {products.length} varian terdaftar
-                    </div>
-                  </div>
-                </div>
-
-                <div className="bg-white rounded-2xl p-4 sm:p-5 border border-slate-200/80 shadow-xs relative overflow-hidden">
-                  <div className="flex items-center justify-between">
-                    <span className="text-xs font-bold text-slate-500">Rating &amp; SLA Toko</span>
-                    <span className="p-2 rounded-xl bg-indigo-50 text-indigo-600">
-                      <Star size={20} weight="fill" />
-                    </span>
-                  </div>
-                  <div className="mt-2.5 flex items-baseline gap-2">
-                    <div className="text-2xl font-black text-slate-900 font-heading">
-                      {storeRating.toFixed(1)}
-                    </div>
-                    <span className="text-xs font-bold text-emerald-600">SLA 99.2% Tepat</span>
-                  </div>
-                  <div className="text-xs text-slate-500 mt-1">
-                    Reputasi pengiriman prima
-                  </div>
-                </div>
-              </div>
-
-              {/* MEJA KERJA LIVE: ANTREAN PESANAN MASUK TERKINI */}
-              <div className="bg-white rounded-3xl border border-slate-200/80 shadow-xs overflow-hidden">
-                <div className="p-5 border-b border-slate-100 flex flex-col md:flex-row md:items-center justify-between gap-4">
-                  <div className="flex items-center gap-2.5">
-                    <div className="p-2.5 rounded-xl bg-blue-50 text-primary">
-                      <ClipboardText size={20} weight="bold" />
-                    </div>
-                    <div>
-                      <div className="flex items-center gap-2">
-                        <h2 className="text-base font-bold text-slate-900 font-heading">
-                          Meja Kerja Live: Antrean Pesanan Toko
-                        </h2>
-                        <span className="px-2 py-0.5 rounded-full bg-slate-100 text-slate-700 text-xs font-bold font-mono">
-                          {liveFilteredOrders.length} Antrean
-                        </span>
-                      </div>
-                      <p className="text-xs text-slate-500 mt-0.5">
-                        Konfirmasi cepat pesanan agar barang segera masuk ke tahap pengemasan &amp; penjemputan
-                      </p>
-                    </div>
-                  </div>
-
-                  {/* Filter Tabs in Table */}
-                  <div className="flex items-center gap-1.5 bg-slate-100/80 p-1 rounded-xl">
-                    <button
-                      type="button"
-                      onClick={() => setOrderFilter("ALL")}
-                      className={`px-3 py-1.5 rounded-lg text-xs font-bold transition ${
-                        orderFilter === "ALL"
-                          ? "bg-white text-slate-900 shadow-2xs"
-                          : "text-slate-600 hover:text-slate-900"
-                      }`}
-                    >
-                      Semua ({newOrders.length + inProgressOrders.length})
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setOrderFilter("NEW_ONLY")}
-                      className={`px-3 py-1.5 rounded-lg text-xs font-bold transition ${
-                        orderFilter === "NEW_ONLY"
-                          ? "bg-white text-slate-900 shadow-2xs"
-                          : "text-slate-600 hover:text-slate-900"
-                      }`}
-                    >
-                      Perlu Konfirmasi ({newOrders.length})
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setOrderFilter("TECHNICIAN_ONLY")}
-                      className={`px-3 py-1.5 rounded-lg text-xs font-bold transition ${
-                        orderFilter === "TECHNICIAN_ONLY"
-                          ? "bg-white text-blue-700 shadow-2xs"
-                          : "text-slate-600 hover:text-slate-900"
-                      }`}
-                    >
-                      🔧 Mitra Teknisi
-                    </button>
-                  </div>
-                </div>
-
-                {liveFilteredOrders.length === 0 ? (
-                  <div className="p-12 text-center text-slate-400 space-y-2">
-                    <ClipboardText size={40} className="mx-auto text-slate-300" />
-                    <p className="font-bold text-slate-700 text-sm">Tidak Ada Pesanan pada Filter Ini</p>
-                    <p className="text-xs">
-                      Semua pesanan baru telah dikonfirmasi atau belum ada pesanan yang masuk.
-                    </p>
-                  </div>
-                ) : (
-                  <div className="divide-y divide-slate-100">
-                    {liveFilteredOrders.slice(0, 5).map((order) => {
-                      const isNew = newOrders.some((n) => n.id === order.id);
-                      const buyer = getBuyerInfo(order);
-
-                      return (
-                        <div
-                          key={order.id}
-                          className="p-5 hover:bg-slate-50/60 transition-colors flex flex-col lg:flex-row lg:items-center justify-between gap-4"
-                        >
-                          <div className="space-y-1.5 flex-1 min-w-0">
-                            <div className="flex items-center gap-2 flex-wrap">
-                              <span className="font-mono text-xs font-bold text-slate-900">
-                                {order.orderNumber}
-                              </span>
-                              <span className="text-xs text-slate-400">•</span>
-
-                              {/* Customer / Technician Badge */}
-                              <span
-                                className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-bold border ${buyer.badgeColor}`}
-                              >
-                                {buyer.type === "TECHNICIAN" ? (
-                                  <Wrench size={13} weight="bold" />
-                                ) : (
-                                  <User size={13} weight="bold" />
-                                )}
-                                <span>{order.customerName}</span>
-                                <span className="opacity-60 text-[10px]">({buyer.label})</span>
-                              </span>
-
-                              {isNew ? (
-                                <Badge variant="danger" size="sm">
-                                  Pesanan Baru Masuk
-                                </Badge>
-                              ) : (
-                                <Badge variant="primary" size="sm">
-                                  Sedang Diproses
-                                </Badge>
-                              )}
-
-                              <span className="text-[11px] text-slate-400 flex items-center gap-1">
-                                <Clock size={12} />
-                                {order.createdAt || "Baru saja"}
-                              </span>
-                            </div>
-
-                            <div className="text-xs text-slate-700 font-medium">
-                              {order.items.map((it) => `${it.title} (${it.quantity}x)`).join(", ")}
-                            </div>
-
-                            <div className="text-[11px] text-slate-500 flex items-center gap-1.5 truncate max-w-2xl">
-                              <Truck size={13} className="text-slate-400 shrink-0" />
-                              <span>Pengiriman: {order.delivery?.courierName || order.delivery?.provider || "Armada Toko / Kurir"} • Tujuan: {order.shippingAddressSnapshot?.city || order.shippingAddressSnapshot?.fullAddress || "Jabodetabek"}</span>
-                            </div>
-                          </div>
-
-                          <div className="flex items-center justify-between lg:justify-end gap-4 shrink-0">
-                            <div className="text-right">
-                              <div className="text-[10px] text-slate-400 uppercase font-bold tracking-wider">
-                                Total Transaksi
-                              </div>
-                              <div className="text-sm font-bold text-slate-900 font-mono">
-                                Rp {order.totalAmount.toLocaleString("id-ID")}
-                              </div>
-                            </div>
-
-                            <div className="flex items-center gap-2">
-                              {isNew && (
-                                <Button
-                                  variant="primary"
-                                  size="sm"
-                                  onClick={() => handleQuickConfirm(order)}
-                                  className="flex items-center gap-1.5 shadow-xs"
-                                >
-                                  <CheckCircle size={15} weight="bold" />
-                                  <span>Konfirmasi Pesanan</span>
-                                </Button>
-                              )}
-
-                              <Link href={`/merchant/orders?id=${order.id}`}>
-                                <Button variant="outline" size="sm" className="flex items-center gap-1 text-slate-600">
-                                  <span>Detail</span>
-                                  <ArrowRight size={13} />
-                                </Button>
-                              </Link>
-                            </div>
-                          </div>
-                        </div>
-                      );
-                    })}
-                  </div>
-                )}
-
-                <div className="p-4 bg-slate-50/80 border-t border-slate-100 flex items-center justify-between">
-                  <span className="text-xs text-slate-500">
-                    Menampilkan pesanan aktif yang perlu ditangani segera.
-                  </span>
-                  <Link
-                    href="/merchant/orders"
-                    className="text-xs font-bold text-primary hover:underline flex items-center gap-1.5"
-                  >
-                    <span>Buka Seluruh Tab Pesanan Toko</span>
-                    <ArrowRight size={14} />
-                  </Link>
-                </div>
-              </div>
-
-              {/* STOK MENIPIS QUICK RESTOCK SECTION */}
-              {lowStockItems.length > 0 && (
-                <div className="bg-white rounded-3xl border border-slate-200/80 p-5 shadow-xs space-y-3">
-                  <div className="flex items-center justify-between pb-2 border-b border-slate-100">
-                    <div className="flex items-center gap-2">
-                      <span className="p-2 rounded-xl bg-amber-50 text-amber-600">
-                        <Warning size={18} weight="bold" />
-                      </span>
-                      <div>
-                        <h3 className="text-sm font-bold text-slate-900">
-                          Daftar Suku Cadang Stok Kritis
-                        </h3>
-                        <p className="text-xs text-slate-500">
-                          Suku cadang ini sudah menyentuh batas aman buffer stok toko
-                        </p>
-                      </div>
-                    </div>
-                    <Link
-                      href="/merchant/products"
-                      className="text-xs font-bold text-primary hover:underline flex items-center gap-1"
-                    >
-                      <span>Update Stok di Katalog</span>
-                      <ArrowRight size={13} />
-                    </Link>
-                  </div>
-
-                  <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
-                    {lowStockItems.slice(0, 6).map((item) => (
-                      <div
-                        key={item.productId || item.sku}
-                        className="p-3.5 rounded-2xl border border-amber-200 bg-amber-50/30 flex items-center justify-between gap-3"
-                      >
-                        <div className="min-w-0">
-                          <p className="text-xs font-bold text-slate-900 truncate">{item.title}</p>
-                          <p className="text-[11px] text-amber-800 mt-0.5">
-                            Sisa: <strong className="font-mono text-xs">{item.available}</strong> {item.unit} (Batas Aman: {item.minStockAlert})
-                          </p>
-                        </div>
-                        <Link href="/merchant/products">
-                          <span className="px-2.5 py-1 rounded-xl bg-white border border-amber-300 text-amber-900 text-xs font-bold hover:bg-amber-100 transition shadow-2xs shrink-0">
-                            + Restock
-                          </span>
-                        </Link>
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              )}
-            </motion.div>
-          )}
-
-          {/* ========================================================================= */}
-          {/* TAB 2: ANALITIK & EVALUASI TOKO (PERFORMANCE & REPUTATION INSIGHTS)       */}
-          {/* ========================================================================= */}
-          {activeTab === "ANALYTICS" && (
-            <motion.div
-              key="tab-analytics"
-              initial={{ opacity: 0, y: 6 }}
-              animate={{ opacity: 1, y: 0 }}
-              exit={{ opacity: 0, y: -6 }}
-              transition={{ duration: 0.2 }}
-              className="space-y-6"
-            >
-              {/* SECTION A: 7-DAY & 30-DAY SALES BAR CHART */}
-              <div className="bg-white rounded-3xl p-6 border border-slate-200/80 shadow-xs space-y-4">
-                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-slate-100">
-                  <div>
-                    <div className="flex items-center gap-2">
-                      <span className="p-2 rounded-xl bg-primary/10 text-primary">
-                        <CurrencyCircleDollar size={20} weight="bold" />
-                      </span>
-                      <h2 className="text-base font-bold text-slate-900 font-heading">
-                        Tren Penjualan &amp; Volume Transaksi
-                      </h2>
-                    </div>
-                    <p className="text-xs text-slate-500 mt-0.5">
-                      Rata-rata pendapatan harian toko suku cadang:{" "}
-                      <strong className="text-slate-800 font-mono">
-                        Rp {currentAvgSales.toLocaleString("id-ID")}
-                      </strong>
-                    </p>
-                  </div>
-
-                  {/* Timeframe Switcher */}
-                  <div className="flex items-center gap-1 bg-slate-100/90 p-1 rounded-xl shrink-0">
-                    <button
-                      type="button"
-                      onClick={() => setSalesTimeframe("7_DAYS")}
-                      className={`px-3 py-1.5 rounded-lg text-xs font-bold transition ${
-                        salesTimeframe === "7_DAYS"
-                          ? "bg-white text-slate-900 shadow-2xs"
-                          : "text-slate-600 hover:text-slate-900"
-                      }`}
-                    >
-                      7 Hari Terakhir
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setSalesTimeframe("30_DAYS")}
-                      className={`px-3 py-1.5 rounded-lg text-xs font-bold transition ${
-                        salesTimeframe === "30_DAYS"
-                          ? "bg-white text-slate-900 shadow-2xs"
-                          : "text-slate-600 hover:text-slate-900"
-                      }`}
-                    >
-                      30 Hari Terakhir
-                    </button>
-                  </div>
-                </div>
-
-                {/* Bar Chart Visualization */}
-                <div className="h-52 flex items-end justify-between gap-3 pt-6 pb-2 px-2 border-b border-slate-100">
-                  {currentChartData.map((item, idx) => (
-                    <div key={idx} className="flex-1 flex flex-col items-center gap-2 group h-full justify-end">
-                      {/* Tooltip on hover */}
-                      <div className="opacity-0 group-hover:opacity-100 transition-opacity flex flex-col items-center pointer-events-none mb-1 text-center">
-                        <span className="text-[10px] font-mono font-bold text-primary bg-primary/10 px-2 py-0.5 rounded-md whitespace-nowrap">
-                          Rp {(item.amount / 1000).toLocaleString("id-ID")}k
-                        </span>
-                        <span className="text-[9px] text-slate-400">({item.orders} order)</span>
-                      </div>
-
-                      <motion.div
-                        key={`${salesTimeframe}-${item.label}-${item.amount}`}
-                        initial={{ height: 0, opacity: 0 }}
-                        animate={{ height: item.height, opacity: 1 }}
-                        transition={{ duration: 0.6, ease: [0.16, 1, 0.3, 1], delay: idx * 0.05 }}
-                        className={`w-full max-w-[42px] rounded-t-xl transition-all cursor-pointer shadow-xs relative ${
-                          (item as any).isPeak
-                            ? "bg-gradient-to-t from-primary to-sky-400 brightness-105 ring-2 ring-primary/20"
-                            : "bg-gradient-to-t from-slate-400 to-slate-300 hover:from-primary hover:to-primary/70"
-                        }`}
-                      />
-                      <span className="text-xs font-bold text-slate-600">{item.label}</span>
-                    </div>
-                  ))}
-                </div>
-
-                <div className="flex flex-col sm:flex-row sm:items-center justify-between text-xs text-slate-500 pt-1 gap-2">
-                  <span>
-                    Total Penjualan Periode Ini:{" "}
-                    <strong className="text-slate-900 font-mono text-sm">
-                      Rp {currentTotalSales.toLocaleString("id-ID")}
-                    </strong>
-                  </span>
-                  <span className="flex items-center gap-1 text-emerald-600 font-bold">
-                    <Sparkle size={15} weight="fill" />
-                    Target Penjualan Tercapai 104% (Tren Positif)
-                  </span>
-                </div>
-              </div>
-
-              {/* SECTION B: 2-COLUMN GRID - BUYER SEGMENTATION & TOP PRODUCTS */}
-              <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-                {/* Column Left: Segmentasi Pembeli (Mitra Teknisi vs Konsumen Retail) */}
-                <div className="lg:col-span-5 bg-white rounded-3xl p-5 border border-slate-200/80 shadow-xs space-y-4">
-                  <div className="flex items-center justify-between pb-2 border-b border-slate-100">
-                    <div className="flex items-center gap-2">
-                      <span className="p-2 rounded-xl bg-blue-50 text-blue-700">
-                        <Wrench size={18} weight="bold" />
-                      </span>
-                      <h3 className="text-sm font-bold text-slate-900 font-heading">
-                        Porsi Penyerapan Pembeli
-                      </h3>
-                    </div>
-                    <span className="text-[11px] text-slate-400 font-medium">Bulan Ini</span>
-                  </div>
-
-                  <p className="text-xs text-slate-500 leading-relaxed">
-                    Perbandingan suku cadang yang dibeli oleh teknisi profesional untuk keperluan servis vs konsumen biasa.
-                  </p>
-
-                  {/* Progress bar ratio */}
-                  <div className="space-y-2 pt-2">
-                    <div className="h-4 w-full bg-slate-100 rounded-full overflow-hidden flex">
-                      <div
-                        className="h-full bg-primary transition-all duration-500"
-                        style={{ width: `${buyerRatio.techPercent}%` }}
-                        title={`Mitra Teknisi: ${buyerRatio.techPercent}%`}
-                      />
-                      <div
-                        className="h-full bg-amber-400 transition-all duration-500"
-                        style={{ width: `${buyerRatio.retailPercent}%` }}
-                        title={`Konsumen Retail: ${buyerRatio.retailPercent}%`}
-                      />
-                    </div>
-
-                    <div className="grid grid-cols-2 gap-3 pt-2">
-                      <div className="p-3 rounded-2xl bg-blue-50/60 border border-blue-200/80 space-y-1">
-                        <div className="flex items-center gap-1.5 text-xs font-bold text-blue-900">
-                          <span className="w-2.5 h-2.5 rounded-full bg-primary" />
-                          <span>Mitra Teknisi ({buyerRatio.techPercent}%)</span>
-                        </div>
-                        <div className="text-lg font-black text-slate-900 font-mono">
-                          {buyerRatio.techOrders} Order
-                        </div>
-                        <p className="text-[10px] text-slate-500">
-                          Suku cadang pesanan teknisi perbaikan unit AC, pipa &amp; kelistrikan.
-                        </p>
-                      </div>
-
-                      <div className="p-3 rounded-2xl bg-amber-50/60 border border-amber-200/80 space-y-1">
-                        <div className="flex items-center gap-1.5 text-xs font-bold text-amber-900">
-                          <span className="w-2.5 h-2.5 rounded-full bg-amber-400" />
-                          <span>Konsumen Retail ({buyerRatio.retailPercent}%)</span>
-                        </div>
-                        <div className="text-lg font-black text-slate-900 font-mono">
-                          {buyerRatio.retailOrders} Order
-                        </div>
-                        <p className="text-[10px] text-slate-500">
-                          Pembelian langsung oleh pemilik rumah &amp; kendaraan.
-                        </p>
-                      </div>
-                    </div>
-                  </div>
-
-                  <div className="p-3 rounded-2xl bg-slate-50 border border-slate-200 text-[11px] text-slate-600 space-y-0.5">
-                    <div className="font-bold text-slate-800 flex items-center gap-1">
-                      <Lightbulb size={14} weight="fill" className="text-amber-500" />
-                      <span>Insight Kemitraan:</span>
-                    </div>
-                    <p>
-                      Suku cadang Anda memiliki retensi tinggi di kalangan teknisi bengkel resmi. Pastikan stok pipa dan kapasitor selalu tersedia di rak.
-                    </p>
-                  </div>
-                </div>
-
-                {/* Column Right: Top 5 Suku Cadang Terlaris */}
-                <div className="lg:col-span-7 bg-white rounded-3xl p-5 border border-slate-200/80 shadow-xs space-y-3">
-                  <div className="flex items-center justify-between pb-2 border-b border-slate-100">
-                    <div className="flex items-center gap-2">
-                      <span className="p-2 rounded-xl bg-emerald-50 text-emerald-600">
-                        <Package size={18} weight="bold" />
-                      </span>
-                      <h3 className="text-sm font-bold text-slate-900 font-heading">
-                        Top 5 Suku Cadang Terlaris
-                      </h3>
-                    </div>
-                    <Link
-                      href="/merchant/products"
-                      className="text-xs font-bold text-primary hover:underline flex items-center gap-1"
-                    >
-                      <span>Lihat Semua Produk</span>
-                      <ArrowRight size={13} />
-                    </Link>
-                  </div>
-
-                  <div className="space-y-2">
-                    {topProducts.map((prod, idx) => (
-                      <div
-                        key={idx}
-                        className="p-3 rounded-2xl border border-slate-200/70 hover:border-slate-300 transition flex items-center justify-between gap-3 text-xs"
-                      >
-                        <div className="flex items-center gap-3 min-w-0">
-                          <span className="w-6 h-6 rounded-full bg-slate-100 text-slate-700 font-black text-xs flex items-center justify-center shrink-0">
-                            {idx + 1}
-                          </span>
-                          <div className="min-w-0">
-                            <p className="font-bold text-slate-900 truncate">{prod.title}</p>
-                            <p className="text-[11px] text-slate-500 mt-0.5">
-                              Sisa Stok: <strong className="font-mono">{prod.stockLeft}</strong> unit
-                            </p>
-                          </div>
-                        </div>
-
-                        <div className="text-right shrink-0">
-                          <div className="font-mono font-bold text-slate-900">
-                            {prod.sold} Terjual
-                          </div>
-                          <div className="text-[11px] font-mono text-emerald-600 font-semibold">
-                            Rp {(prod.revenue / 1000).toLocaleString("id-ID")}k
-                          </div>
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              </div>
-
-              {/* SECTION C: PUSAT EVALUASI REPUTASI & ULASAN KRITIS (RATING < 3) */}
-              <div className="bg-white rounded-3xl p-6 border border-slate-200/80 shadow-xs space-y-5">
-                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-slate-100">
-                  <div>
-                    <div className="flex items-center gap-2">
-                      <span className="p-2 rounded-xl bg-rose-50 text-rose-600">
-                        <ThumbsDown size={20} weight="bold" />
-                      </span>
-                      <h2 className="text-base font-bold text-slate-900 font-heading">
-                        Pusat Evaluasi Kualitas &amp; Ulasan Toko
-                      </h2>
-                    </div>
-                    <p className="text-xs text-slate-500 mt-0.5">
-                      Fokus pada ulasan dengan rating di bawah 3 (Bintang 1 &amp; 2) sebagai bahan evaluasi perbaikan produk &amp; pelayanan
-                    </p>
-                  </div>
-
-                  <Link href="/merchant/reviews">
-                    <Button variant="outline" size="sm" className="flex items-center gap-1.5 text-xs text-slate-700">
-                      <span>Buka Manajemen Ulasan</span>
-                      <ArrowRight size={13} />
-                    </Button>
-                  </Link>
-                </div>
-
-                {/* Score Summary Metrics */}
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-                  <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200/80 space-y-1">
-                    <span className="text-[11px] font-bold text-slate-500">Skor Rating Toko</span>
-                    <div className="flex items-center gap-1.5">
-                      <Star size={20} weight="fill" className="text-amber-400" />
-                      <span className="text-2xl font-black text-slate-900 font-heading">
-                        {storeRating.toFixed(1)}
-                      </span>
-                      <span className="text-xs text-slate-400">/ 5.0</span>
-                    </div>
-                    <p className="text-[10px] text-slate-500">Pelayanan &amp; keaslian</p>
-                  </div>
-
-                  <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200/80 space-y-1">
-                    <span className="text-[11px] font-bold text-slate-500">Kualitas Fisik Produk</span>
-                    <div className="flex items-center gap-1.5">
-                      <Star size={20} weight="fill" className="text-amber-400" />
-                      <span className="text-2xl font-black text-slate-900 font-heading">
-                        {productRating.toFixed(1)}
-                      </span>
-                      <span className="text-xs text-slate-400">/ 5.0</span>
-                    </div>
-                    <p className="text-[10px] text-slate-500">Presisi &amp; kesesuaian</p>
-                  </div>
-
-                  <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200/80 space-y-1">
-                    <span className="text-[11px] font-bold text-slate-500">Total Ulasan Masuk</span>
-                    <div className="text-2xl font-black text-slate-900 font-heading">
-                      {totalReviewsCount}
-                    </div>
-                    <p className="text-[10px] text-slate-500">Ulasan terverifikasi</p>
-                  </div>
-
-                  <div className="p-4 rounded-2xl bg-amber-50/60 border border-amber-200 space-y-1">
-                    <span className="text-[11px] font-bold text-amber-800">Ulasan Butuh Evaluasi</span>
-                    <div className="text-2xl font-black text-amber-900 font-heading">
-                      {criticalReviews.length}
-                    </div>
-                    <p className="text-[10px] text-amber-700">Rating di bawah 3 bintang</p>
-                  </div>
-                </div>
-
-                {/* Critical Reviews List */}
-                <div className="space-y-3">
-                  <div className="flex items-center justify-between">
-                    <h3 className="text-xs font-bold text-slate-900 uppercase tracking-wider">
-                      Ulasan Negatif Terbaru &amp; Rekomendasi Evaluasi:
-                    </h3>
-                    <span className="text-[11px] text-slate-400">Tanggapi untuk menjaga kepuasan pembeli</span>
-                  </div>
-
-                  {criticalReviews.length === 0 ? (
-                    <div className="p-8 text-center bg-emerald-50 rounded-2xl border border-emerald-200 text-emerald-800 space-y-1">
-                      <CheckCircle size={32} weight="fill" className="mx-auto text-emerald-600" />
-                      <p className="font-bold text-sm">Tidak Ada Ulasan Kritis (Rating &lt; 3)</p>
-                      <p className="text-xs text-emerald-700">
-                        Semua pembeli memberikan penilaian positif. Kualitas barang dan packing toko Anda berjalan prima!
-                      </p>
-                    </div>
-                  ) : (
-                    criticalReviews.map((rev) => (
-                      <div
-                        key={rev.id}
-                        className="p-4 rounded-2xl border border-rose-200/80 bg-rose-50/20 hover:bg-rose-50/40 transition space-y-3"
-                      >
-                        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                          <div className="flex items-center gap-2">
-                            <div className="flex items-center gap-0.5 text-amber-400">
-                              {[...Array(5)].map((_, i) => (
-                                <Star
-                                  key={i}
-                                  size={14}
-                                  weight={i < rev.rating ? "fill" : "regular"}
-                                  className={i < rev.rating ? "text-amber-400" : "text-slate-300"}
-                                />
-                              ))}
-                            </div>
-                            <span className="font-bold text-xs text-slate-900">{rev.customerName}</span>
-                            <span className="text-slate-300">•</span>
-                            <span className="text-[11px] text-slate-500 font-medium">{rev.productTitle}</span>
-                          </div>
-
-                          <div className="flex items-center gap-2">
-                            <span
-                              className={`px-2 py-0.5 rounded-full text-[10px] font-extrabold ${
-                                rev.evaluationCategory === "KUALITAS PRODUK"
-                                  ? "bg-purple-100 text-purple-800"
-                                  : "bg-amber-100 text-amber-800"
-                              }`}
-                            >
-                              {rev.evaluationCategory}
-                            </span>
-                            <span className="text-[11px] text-slate-400">{rev.date}</span>
-                          </div>
-                        </div>
-
-                        {/* Customer Quote */}
-                        <p className="text-xs text-slate-700 bg-white p-3 rounded-xl border border-slate-200/80 italic">
-                          "{rev.comment}"
-                        </p>
-
-                        {/* Actionable Evaluasi Insight */}
-                        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-1">
-                          <div className="flex items-start gap-2 text-[11px] text-slate-600 flex-1">
-                            <Lightbulb size={16} weight="fill" className="text-amber-500 shrink-0 mt-0.5" />
-                            <p>
-                              <strong>Bahan Evaluasi Toko:</strong> {rev.evaluationInsight}
-                            </p>
-                          </div>
-
-                          <div className="shrink-0 flex items-center gap-2">
-                            {rev.replyText ? (
-                              <span className="inline-flex items-center gap-1 text-[11px] text-emerald-700 font-bold bg-emerald-50 px-2.5 py-1 rounded-xl border border-emerald-200">
-                                <Check size={12} weight="bold" />
-                                <span>Sudah Dibalas</span>
-                              </span>
-                            ) : (
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  setReplyModalTarget(rev);
-                                  setReplyInputText("");
-                                }}
-                                className="px-3 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-bold text-xs transition shadow-2xs cursor-pointer flex items-center gap-1.5"
-                              >
-                                <ChatCircleText size={14} weight="bold" />
-                                <span>Tanggapi Pembeli</span>
-                              </button>
-                            )}
-                          </div>
-                        </div>
-                      </div>
-                    ))
-                  )}
-                </div>
-              </div>
-            </motion.div>
-          )}
-        </AnimatePresence>
-      </div>
-
-      {/* ========================================================================= */}
-      {/* MODAL: BALAS ULASAN PELANGGAN                                             */}
-      {/* ========================================================================= */}
-      {replyModalTarget && (
-        <Modal
-          isOpen={!!replyModalTarget}
-          onClose={() => setReplyModalTarget(null)}
-          title={`Tanggapi Ulasan: ${replyModalTarget.customerName}`}
-        >
-          <form onSubmit={handleReplyReviewSubmit} className="space-y-4 text-xs font-body pt-2">
-            <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 text-slate-700">
-              <div className="flex items-center gap-1 text-amber-400 mb-1">
-                {[...Array(5)].map((_, i) => (
-                  <Star
-                    key={i}
-                    size={13}
-                    weight={i < replyModalTarget.rating ? "fill" : "regular"}
-                    className={i < replyModalTarget.rating ? "text-amber-400" : "text-slate-300"}
+                  <motion.div
+                    initial={{ height: 0 }}
+                    animate={{ height: `${bar.heightPct}%` }}
+                    transition={{ duration: 0.45 }}
+                    className={`w-full max-w-[40px] rounded-t-xl ${
+                      bar.isPeak ? "bg-[#0F4C81]" : "bg-sky-500/80 hover:bg-[#0F4C81]"
+                    }`}
                   />
+                  <span className="text-[11px] font-bold text-slate-600">{bar.label}</span>
+                </div>
+              ))}
+            </div>
+          </div>
+
+          {/* Panel 2: Order Funnel */}
+          <div className="lg:col-span-5 bg-white rounded-2xl p-5 border border-slate-200 shadow-2xs space-y-4">
+            <div className="flex items-center justify-between pb-3 border-b border-slate-100">
+              <div className="flex items-center gap-2">
+                <span className="p-2 rounded-xl bg-blue-50 text-blue-700">
+                  <ChartBar size={18} weight="bold" />
+                </span>
+                <div>
+                  <h2 className="text-sm font-bold text-slate-900">Sebaran Status Pesanan</h2>
+                  <p className="text-[11px] text-slate-500">Distribusi {merchantOrders.length} pesanan saat ini</p>
+                </div>
+              </div>
+              <Link href="/merchant/orders" className="text-xs font-bold text-[#0F4C81] hover:underline">
+                Detail
+              </Link>
+            </div>
+
+            <div className="space-y-2.5">
+              {orderFunnel.map((stage) => (
+                <div key={stage.label} className="space-y-1">
+                  <div className="flex items-center justify-between text-xs">
+                    <span className="font-semibold text-slate-700">{stage.label}</span>
+                    <span className="font-mono font-bold text-slate-900">{stage.count}</span>
+                  </div>
+                  <div className="h-2.5 w-full rounded-full bg-slate-100 overflow-hidden">
+                    <div
+                      style={{ width: `${stage.widthPct}%` }}
+                      className={`h-full rounded-full transition-all duration-500 ${stage.color}`}
+                    />
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
+
+        {/* ROW 2: Top Product Inventory (Sold vs Remaining) + Buyer Segmentation & Rating Charts */}
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+          {/* Panel 3: Top Products Sold vs Remaining Stock */}
+          <div className="lg:col-span-7 bg-white rounded-2xl p-5 border border-slate-200 shadow-2xs space-y-4">
+            <div className="flex items-center justify-between pb-3 border-b border-slate-100">
+              <div className="flex items-center gap-2">
+                <span className="p-2 rounded-xl bg-amber-50 text-amber-700">
+                  <Stack size={18} weight="bold" />
+                </span>
+                <div>
+                  <h2 className="text-sm font-bold text-slate-900">Perbandingan Terjual vs Sisa Stok Varian</h2>
+                  <p className="text-[11px] text-slate-500">5 varian teratas berdasarkan unit terjual dan sisa batch aktif</p>
+                </div>
+              </div>
+              <Link href="/merchant/stocks" className="text-xs font-bold text-[#0F4C81] hover:underline">
+                Kelola Stok
+              </Link>
+            </div>
+
+            {stockStats.topItems.length === 0 ? (
+              <p className="py-10 text-center text-xs text-slate-500">Belum ada data varian dan batch stok tercatat.</p>
+            ) : (
+              <div className="space-y-3.5">
+                {stockStats.topItems.map((item) => {
+                  const soldWidth = item.sold_qty > 0 ? Math.max(4, Math.round((item.sold_qty / stockStats.maxItemVol) * 100)) : 0;
+                  const stockWidth = item.available_qty > 0 ? Math.max(4, Math.round((item.available_qty / stockStats.maxItemVol) * 100)) : 0;
+                  return (
+                    <div key={item.variant_id} className="space-y-1.5">
+                      <div className="flex items-center justify-between text-xs gap-2">
+                        <span className="font-bold text-slate-800 truncate">
+                          {item.product_name} ({item.variant_name})
+                        </span>
+                        <span className="text-[11px] font-mono shrink-0 text-slate-600">
+                          Terjual <strong className="text-[#0F4C81]">{item.sold_qty}</strong> • Sisa{" "}
+                          <strong className={item.available_qty <= 5 ? "text-amber-700" : "text-emerald-700"}>
+                            {item.available_qty}
+                          </strong>
+                        </span>
+                      </div>
+                      <div className="space-y-1">
+                        <div className="h-2 w-full rounded-full bg-slate-100 overflow-hidden">
+                          <div style={{ width: `${soldWidth}%` }} className="h-full bg-[#0F4C81] rounded-full" />
+                        </div>
+                        <div className="h-2 w-full rounded-full bg-slate-100 overflow-hidden">
+                          <div
+                            style={{ width: `${stockWidth}%` }}
+                            className={`h-full rounded-full ${item.available_qty <= 5 ? "bg-amber-500" : "bg-emerald-500"}`}
+                          />
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+                <div className="flex items-center gap-4 text-[11px] font-semibold text-slate-600 pt-1">
+                  <span className="inline-flex items-center gap-1.5">
+                    <span className="w-2.5 h-2.5 rounded-full bg-[#0F4C81]" /> Unit Terjual
+                  </span>
+                  <span className="inline-flex items-center gap-1.5">
+                    <span className="w-2.5 h-2.5 rounded-full bg-emerald-500" /> Sisa Stok Aman
+                  </span>
+                  <span className="inline-flex items-center gap-1.5">
+                    <span className="w-2.5 h-2.5 rounded-full bg-amber-500" /> Stok Menipis
+                  </span>
+                </div>
+              </div>
+            )}
+          </div>
+
+          {/* Panel 4: Buyer Split + Rating Distribution + After-Sales Ratio */}
+          <div className="lg:col-span-5 space-y-5">
+            {/* Buyer Proportion */}
+            <div className="bg-white rounded-2xl p-5 border border-slate-200 shadow-2xs space-y-3">
+              <div className="flex items-center gap-2 pb-2 border-b border-slate-100">
+                <span className="p-2 rounded-xl bg-sky-50 text-[#0F4C81]">
+                  <Users size={18} weight="bold" />
+                </span>
+                <div>
+                  <h2 className="text-sm font-bold text-slate-900">Segmentasi Pembeli</h2>
+                  <p className="text-[11px] text-slate-500">Mitra Teknisi dibanding Konsumen Reguler</p>
+                </div>
+              </div>
+
+              <div className="h-4 w-full rounded-full bg-slate-100 overflow-hidden flex">
+                <div style={{ width: `${buyerSplit.techPct}%` }} className="h-full bg-[#0F4C81] transition-all" />
+                <div style={{ width: `${buyerSplit.retailPct}%` }} className="h-full bg-emerald-500 transition-all" />
+              </div>
+
+              <div className="grid grid-cols-2 gap-3 text-xs pt-1">
+                <div className="p-2.5 rounded-xl bg-sky-50/70 border border-sky-200">
+                  <span className="block text-[10px] font-bold text-[#0F4C81]">Mitra Teknisi</span>
+                  <span className="text-base font-black text-slate-900 font-mono">{buyerSplit.techPct}%</span>
+                  <span className="block text-[10px] text-slate-500">{buyerSplit.tech} pesanan</span>
+                </div>
+                <div className="p-2.5 rounded-xl bg-emerald-50/70 border border-emerald-200">
+                  <span className="block text-[10px] font-bold text-emerald-800">Pembeli Reguler</span>
+                  <span className="text-base font-black text-slate-900 font-mono">{buyerSplit.retailPct}%</span>
+                  <span className="block text-[10px] text-slate-500">{buyerSplit.retail} pesanan</span>
+                </div>
+              </div>
+            </div>
+
+            {/* Rating Distribution & After-Sales Summary */}
+            <div className="bg-white rounded-2xl p-5 border border-slate-200 shadow-2xs space-y-3">
+              <div className="flex items-center justify-between pb-2 border-b border-slate-100">
+                <div className="flex items-center gap-2">
+                  <span className="p-2 rounded-xl bg-amber-50 text-amber-600">
+                    <Star size={18} weight="fill" />
+                  </span>
+                  <h2 className="text-sm font-bold text-slate-900">Sebaran Rating &amp; Purnajual</h2>
+                </div>
+                <Link href="/merchant/reviews" className="text-xs font-bold text-[#0F4C81] hover:underline">
+                  Lihat Ulasan
+                </Link>
+              </div>
+
+              <div className="space-y-1.5">
+                {ratingDistribution.map((row) => (
+                  <div key={row.star} className="flex items-center gap-2 text-xs">
+                    <span className="w-10 font-bold text-slate-700 shrink-0">{row.star} ★</span>
+                    <div className="flex-1 h-2 rounded-full bg-slate-100 overflow-hidden">
+                      <div style={{ width: `${row.pct}%` }} className="h-full bg-amber-400 rounded-full" />
+                    </div>
+                    <span className="w-12 text-right font-mono text-[11px] text-slate-600 shrink-0">
+                      {row.count}
+                    </span>
+                  </div>
                 ))}
-                <span className="text-[11px] font-bold text-slate-800 ml-1">
-                  ({replyModalTarget.rating} / 5)
+              </div>
+
+              <div className="pt-2 border-t border-slate-100 flex items-center justify-between text-[11px] text-slate-600">
+                <span className="inline-flex items-center gap-1 font-semibold">
+                  <ShieldCheck size={14} className="text-purple-600" />
+                  Klaim Purnajual: {afterSalesStats.total} kasus
+                </span>
+                <span className="font-mono font-bold">
+                  {afterSalesStats.pending} aktif • {afterSalesStats.completed} selesai
                 </span>
               </div>
-              <p className="italic text-slate-600">"{replyModalTarget.comment}"</p>
             </div>
+          </div>
+        </div>
+      </div>
 
-            <div>
-              <label className="block font-bold text-slate-700 mb-1">
-                Tanggapan Resmi Toko (Akan Tampil ke Publik)
-              </label>
-              <textarea
-                rows={4}
-                required
-                value={replyInputText}
-                onChange={(e) => setReplyInputText(e.target.value)}
-                placeholder="Contoh: Terima kasih atas masukannya. Kami mohon maaf atas kendala yang dialami. Kami telah meningkatkan standar pengecekan barang..."
-                className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 font-medium text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-primary/20"
-              />
-            </div>
-
-            <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100">
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                onClick={() => setReplyModalTarget(null)}
-              >
-                Batal
-              </Button>
-              <Button
-                type="submit"
-                variant="primary"
-                size="sm"
-                disabled={isSubmittingReply || !replyInputText.trim()}
-                className="flex items-center gap-1.5"
-              >
-                <PaperPlaneTilt size={14} weight="bold" />
-                <span>{isSubmittingReply ? "Mengirim..." : "Kirim Tanggapan"}</span>
-              </Button>
-            </div>
-          </form>
-        </Modal>
-      )}
-
-      {/* TOAST FEEDBACK */}
       {toastMessage && (
-        <Toast
-          message={toastMessage}
-          type="success"
-          onClose={() => setToastMessage(null)}
-        />
+        <Toast message={toastMessage} type="success" onClose={() => setToastMessage(null)} />
       )}
     </div>
   );

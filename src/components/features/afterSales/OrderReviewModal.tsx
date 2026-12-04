@@ -14,6 +14,7 @@ import {
   CalendarBlank,
   ShieldCheck,
   Sparkle,
+  UserCheck,
 } from "@phosphor-icons/react";
 import {
   afterSalesApi,
@@ -41,6 +42,8 @@ export interface OrderReviewModalTarget {
   completedAt?: string | null;
   businessOrgId: string;
   businessName: string;
+  workerId?: string | null;
+  workerName?: string | null;
   items: ReviewableOrderItem[];
   existingSubmission?: ReviewSubmission | null;
   skipExistingReviewCheck?: boolean;
@@ -88,6 +91,10 @@ export function OrderReviewModal({
   // Business rating state (0 = not yet selected by Customer)
   const [businessRating, setBusinessRating] = useState<number>(0);
   const [businessText, setBusinessText] = useState<string>("");
+
+  // Worker rating state (for SERVICE orders with assigned technician)
+  const [workerRating, setWorkerRating] = useState<number>(0);
+  const [workerText, setWorkerText] = useState<string>("");
 
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -143,6 +150,8 @@ export function OrderReviewModal({
     setItemTexts(initialTexts);
     setBusinessRating(0);
     setBusinessText("");
+    setWorkerRating(0);
+    setWorkerText("");
 
     const existing = existingSubmissionRef.current;
     if (existing) {
@@ -213,6 +222,16 @@ export function OrderReviewModal({
       return;
     }
 
+    const hasWorkerTarget = !isGoods && Boolean(target.workerId);
+    if (hasWorkerTarget && (workerRating < 1 || workerRating > 5)) {
+      setErrorMsg(
+        `Mohon pilih rating bintang (1–5) untuk teknisi pelaksana "${
+          target.workerName || "Teknisi"
+        }".`
+      );
+      return;
+    }
+
     const ratingsPayload: SubmitReviewPayload["ratings"] = [];
 
     for (const it of distinctItems) {
@@ -231,6 +250,15 @@ export function OrderReviewModal({
       rating: businessRating,
       text: businessText.trim() || undefined,
     });
+
+    if (hasWorkerTarget && target.workerId) {
+      ratingsPayload.push({
+        target_type: "WORKER",
+        target_id: target.workerId,
+        rating: workerRating,
+        text: workerText.trim() || undefined,
+      });
+    }
 
     setIsSubmitting(true);
     try {
@@ -296,6 +324,7 @@ export function OrderReviewModal({
   const renderReadOnlyEntry = (entry: ReviewEntry) => {
     const isItemEntry =
       entry.target_type === "PRODUCT" || entry.target_type === "SERVICE";
+    const isWorkerEntry = entry.target_type === "WORKER";
     const matchedItem =
       distinctItems.find(
         (it) =>
@@ -306,6 +335,8 @@ export function OrderReviewModal({
         (entry.target_type === "PRODUCT"
           ? `Produk (${entry.target_id})`
           : `Layanan Jasa (${entry.target_id})`)
+      : isWorkerEntry
+      ? entry.worker_name || entry.target_name || target.workerName || "Teknisi Pelaksana"
       : `${isGoods ? "Reputasi Toko" : "Reputasi Penyedia Jasa"}: ${
           target.businessName
         }`;
@@ -328,6 +359,8 @@ export function OrderReviewModal({
               className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 overflow-hidden ${
                 isItemEntry
                   ? "bg-blue-50 text-blue-600 border border-blue-200"
+                  : isWorkerEntry
+                  ? "bg-teal-50 text-teal-700 border border-teal-200"
                   : "bg-amber-50 text-amber-600 border border-amber-200"
               }`}
             >
@@ -346,6 +379,8 @@ export function OrderReviewModal({
                 ) : (
                   <Wrench size={18} weight="duotone" />
                 )
+              ) : isWorkerEntry ? (
+                <UserCheck size={18} weight="duotone" />
               ) : (
                 <Storefront size={18} weight="duotone" />
               )}
@@ -356,9 +391,11 @@ export function OrderReviewModal({
                   ? "Penilaian Kualitas Produk"
                   : entry.target_type === "SERVICE"
                   ? "Penilaian Kualitas Layanan Jasa"
+                  : entry.target_type === "WORKER"
+                  ? "Penilaian Kinerja Teknisi"
                   : entry.target_type === "MERCHANT"
                   ? "Penilaian Layanan Toko (Merchant)"
-                  : "Penilaian Penyedia Jasa (Provider)"}
+                  : "Penilaian Penyedia Jasa"}
               </span>
               <h4 className="text-xs font-bold text-slate-900">{title}</h4>
             </div>
@@ -673,6 +710,51 @@ export function OrderReviewModal({
                     </div>
                   </div>
                 </div>
+
+                {/* Section 3: Assigned Technician Rating (SERVICE orders) */}
+                {!isGoods && target.workerId && (
+                  <div className="space-y-3 pt-2 border-t border-slate-100">
+                    <h4 className="text-xs font-bold uppercase tracking-wider text-slate-500">
+                      3. Nilai Kinerja Teknisi Pelaksana
+                    </h4>
+
+                    <div className="p-4 rounded-2xl border border-teal-200/80 bg-teal-50/30 space-y-3">
+                      <div className="flex items-center gap-2.5">
+                        <div className="w-9 h-9 rounded-xl bg-teal-100 text-teal-700 flex items-center justify-center shrink-0">
+                          <UserCheck size={18} weight="duotone" />
+                        </div>
+                        <div>
+                          <span className="text-[10px] font-bold uppercase tracking-wider text-teal-700 block">
+                            Teknisi Lapangan
+                          </span>
+                          <h5 className="text-xs font-bold text-slate-900">
+                            {target.workerName || "Teknisi Pelaksana"}
+                          </h5>
+                        </div>
+                      </div>
+
+                      <div>
+                        <label className="text-[11px] font-bold text-slate-700 block mb-1">
+                          Rating Teknisi Pelaksana <span className="text-red-500">*</span>
+                        </label>
+                        {renderStarInput(workerRating, setWorkerRating)}
+                      </div>
+
+                      <div>
+                        <label className="text-[11px] font-bold text-slate-700 block mb-1">
+                          Ulasan untuk Teknisi (Opsional)
+                        </label>
+                        <textarea
+                          rows={2}
+                          value={workerText}
+                          onChange={(e) => setWorkerText(e.target.value)}
+                          placeholder="Bagaimana ketepatan waktu, kerapihan kerja, dan sikap teknisi saat bertugas?"
+                          className="w-full p-2.5 text-xs bg-white border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-teal-500/20"
+                        />
+                      </div>
+                    </div>
+                  </div>
+                )}
               </form>
             )}
           </div>

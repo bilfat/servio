@@ -181,6 +181,14 @@ const nextConfig: NextConfig = {
         destination: "http://127.0.0.1:8003/api/v1/merchant/products",
       },
       {
+        source: "/api/v1/merchant/stocks/:path*",
+        destination: "http://127.0.0.1:8003/api/v1/merchant/stocks/:path*",
+      },
+      {
+        source: "/api/v1/merchant/stocks",
+        destination: "http://127.0.0.1:8003/api/v1/merchant/stocks",
+      },
+      {
         source: "/api/v1/governance/products/:path*",
         destination: "http://127.0.0.1:8003/api/v1/governance/products/:path*",
       },
@@ -220,6 +228,14 @@ const nextConfig: NextConfig = {
       {
         source: "/api/v1/provider/services",
         destination: "http://127.0.0.1:8004/api/v1/provider/services",
+      },
+      {
+        source: "/api/v1/provider/service-definitions/:path*",
+        destination: "http://127.0.0.1:8004/api/v1/provider/service-definitions/:path*",
+      },
+      {
+        source: "/api/v1/provider/service-definitions",
+        destination: "http://127.0.0.1:8004/api/v1/provider/service-definitions",
       },
       {
         source: "/api/v1/provider/service-definition-requests/:path*",

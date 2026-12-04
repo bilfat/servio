@@ -579,6 +579,133 @@ class ProviderOrderController
     }
 
     /**
+     * Service funnel & booking breakdown analytics per service offering.
+     */
+    public function serviceAnalytics(Request $request): JsonResponse
+    {
+        $orgId = $request->attributes->get('auth_org_id');
+        if (!$orgId) {
+            return ApiResponse::error('ORG_REQUIRED', 'Organisasi mitra tidak ditemukan pada sesi.', 403);
+        }
+
+        $period = (string) $request->input('period', 'all');
+        $search = trim((string) $request->input('search', ''));
+        $tz = 'Asia/Jakarta';
+
+        $startUtc = match ($period) {
+            '7d' => now()->setTimezone($tz)->subDays(7)->startOfDay()->setTimezone('UTC'),
+            '30d' => now()->setTimezone($tz)->subDays(30)->startOfDay()->setTimezone('UTC'),
+            '90d' => now()->setTimezone($tz)->subDays(90)->startOfDay()->setTimezone('UTC'),
+            '6m' => now()->setTimezone($tz)->subMonths(6)->startOfDay()->setTimezone('UTC'),
+            default => null,
+        };
+
+        $query = ServiceOrder::query()
+            ->with(['diagnosisVersions', 'cancellation'])
+            ->where('provider_org_id', $orgId);
+
+        if ($startUtc) {
+            $query->where('created_at', '>=', $startUtc);
+        }
+
+        $orders = $query->get();
+        $servicesMap = [];
+
+        foreach ($orders as $order) {
+            $snapshot = is_array($order->service_snapshot) ? $order->service_snapshot : [];
+            $serviceId = (string) ($order->service_offering_id ?: ($snapshot['id'] ?? 'unknown'));
+            $serviceName = (string) ($snapshot['title'] ?? $snapshot['name'] ?? $snapshot['display_name'] ?? 'Layanan Jasa');
+
+            if (!isset($servicesMap[$serviceId])) {
+                $servicesMap[$serviceId] = [
+                    'service_id' => $serviceId,
+                    'service_name' => $serviceName,
+                    'total_ordered' => 0,
+                    'completed_count' => 0,
+                    'diagnosis_only_count' => 0,
+                    'in_progress_count' => 0,
+                    'cancelled_before_diagnosis_count' => 0,
+                    'active_warranty_count' => 0,
+                    'total_revenue_idr' => 0,
+                ];
+            }
+
+            $entry = &$servicesMap[$serviceId];
+            $entry['total_ordered']++;
+
+            $latestDiag = $order->diagnosisVersions->sortByDesc('version_no')->first();
+            $hasDiagnosis = $latestDiag !== null || (bool) ($order->cancellation?->diagnosis_fulfilled);
+            $diagFee = (int) ($order->diagnosis_fee_idr ?? 0);
+            $workSubtotal = (int) ($latestDiag?->work_subtotal_idr ?? 0);
+            $partsSubtotal = (int) ($latestDiag?->provider_part_subtotal_idr ?? 0);
+
+            if ($order->status === 'COMPLETED') {
+                $entry['completed_count']++;
+                $entry['total_revenue_idr'] += ($diagFee + $workSubtotal + $partsSubtotal);
+
+                $warrantyDays = (int) (
+                    $snapshot['warranty_days']
+                    ?? $snapshot['warrantyDurationDays']
+                    ?? ($snapshot['warranty_config']['duration_days'] ?? 0)
+                );
+                if ($warrantyDays > 0 && $order->completed_at) {
+                    $expiresAt = Carbon::parse($order->completed_at)->addDays($warrantyDays);
+                    if ($expiresAt->isFuture()) {
+                        $entry['active_warranty_count']++;
+                    }
+                }
+            } elseif ($order->status === 'CANCELLED') {
+                if ($hasDiagnosis) {
+                    $entry['diagnosis_only_count']++;
+                    $entry['total_revenue_idr'] += $diagFee;
+                } else {
+                    $entry['cancelled_before_diagnosis_count']++;
+                }
+            } elseif ($order->status === 'CUSTOMER_CONSENT_REJECTED') {
+                $entry['diagnosis_only_count']++;
+                $entry['total_revenue_idr'] += $diagFee;
+            } else {
+                $entry['in_progress_count']++;
+            }
+            unset($entry);
+        }
+
+        $items = array_values(array_map(function (array $row) {
+            $total = max(1, $row['total_ordered']);
+            $diagReached = $row['completed_count'] + $row['diagnosis_only_count'];
+            $row['completion_rate'] = round(($row['completed_count'] / $total) * 100, 1);
+            $row['diagnosis_conversion_rate'] = $diagReached > 0
+                ? round(($row['completed_count'] / $diagReached) * 100, 1)
+                : 0.0;
+            return $row;
+        }, $servicesMap));
+
+        if ($search !== '') {
+            $items = array_values(array_filter(
+                $items,
+                fn ($item) => stripos($item['service_name'], $search) !== false
+            ));
+        }
+
+        usort($items, fn ($a, $b) => $b['total_ordered'] <=> $a['total_ordered']);
+
+        return ApiResponse::success([
+            'period' => $period,
+            'summary' => [
+                'total_services' => count($items),
+                'total_ordered' => array_sum(array_column($items, 'total_ordered')),
+                'completed_count' => array_sum(array_column($items, 'completed_count')),
+                'diagnosis_only_count' => array_sum(array_column($items, 'diagnosis_only_count')),
+                'in_progress_count' => array_sum(array_column($items, 'in_progress_count')),
+                'cancelled_before_diagnosis_count' => array_sum(array_column($items, 'cancelled_before_diagnosis_count')),
+                'active_warranty_count' => array_sum(array_column($items, 'active_warranty_count')),
+                'total_revenue_idr' => array_sum(array_column($items, 'total_revenue_idr')),
+            ],
+            'services' => $items,
+        ]);
+    }
+
+    /**
      * Resolve provider technicians with graceful fallback
      */
     private function resolveProviderTechnicians(string $orgId): array

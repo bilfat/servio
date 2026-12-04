@@ -1,0 +1,2650 @@
+// SERVIO PLATFORM — COMPLETE DATABASE SCHEMA (DBML)
+// Generated from backend/services/*/database/migrations & src/lib/aiDiagnosis/db.ts
+// Total Services: 9 Microservices + 1 AI Local DB
+
+// ============================================================
+// IDENTITY-SERVICE (29 tables)
+// ============================================================
+
+Table identity_service.users {
+  id char [pk]
+  email string
+  phone_e164 string
+  password_hash string
+  status string
+  authz_version unsignedBigInteger
+  email_verified_at dateTime
+  phone_verified_at dateTime
+  last_login_at dateTime
+  suspended_at dateTime
+  created_at dateTime
+  updated_at dateTime
+  suspended_until dateTime
+  suspension_reason text
+}
+
+Table identity_service.roles {
+  id char [pk]
+  code string
+  name string
+  is_system boolean
+  is_active boolean
+  created_at dateTime
+  updated_at dateTime
+}
+
+Table identity_service.permissions {
+  id char [pk]
+  code string
+  resource string
+  action string
+  scope_type string
+  owner_service string
+  is_active boolean
+  created_at dateTime
+  updated_at dateTime
+}
+
+Table identity_service.organizations {
+  id char [pk]
+  type string
+  status string
+  approved_application_id char
+  activated_at dateTime
+  deactivated_at dateTime
+  created_at dateTime
+  updated_at dateTime
+  operational_status string
+}
+
+Table identity_service.user_profiles {
+  user_id char [pk]
+  display_name string
+  photo_path string
+  employee_id string
+  department string
+  locale string
+  created_at dateTime
+  updated_at dateTime
+  initial_password_ciphertext text
+  legal_name string
+  gender string
+  birth_date date
+  address_json json
+}
+
+Table identity_service.organization_profiles {
+  organization_id char [pk]
+  legal_name string
+  display_name string
+  business_email string
+  business_phone string
+  address_json json
+  nib_ciphertext text
+  nib_lookup_hash char
+  npwp_ciphertext text
+  npwp_lookup_hash char
+  specialization_json json
+  created_at dateTime
+  updated_at dateTime
+  operational_hours_json json
+  service_area_json json
+  competencies_json json
+}
+
+Table identity_service.memberships {
+  id char [pk]
+  user_id char
+  organization_id char
+  kind string
+  status string
+  invitation_id char
+  started_at dateTime
+  ended_at dateTime
+  created_at dateTime
+  updated_at dateTime
+  suspended_until dateTime
+  suspension_reason text
+}
+
+Table identity_service.role_permissions {
+  role_id char
+  permission_id char
+  created_at dateTime
+}
+
+Table identity_service.role_assignments {
+  id char [pk]
+  user_id char
+  role_id char
+  membership_id char
+  status string
+  assigned_by char
+  assigned_at dateTime
+  revoked_at dateTime
+  reason text
+  created_at dateTime
+  updated_at dateTime
+}
+
+Table identity_service.external_auth_identities {
+  id char [pk]
+  user_id char
+  provider string
+  provider_subject string
+  provider_email string
+  email_verified_at dateTime
+  linked_at dateTime
+  unlinked_at dateTime
+  created_at dateTime
+  updated_at dateTime
+}
+
+Table identity_service.identity_verification_requests {
+  id char [pk]
+  user_id char
+  kind string
+  status string
+  nik_ciphertext text
+  nik_lookup_hash char
+  reviewed_by char
+  reviewed_at dateTime
+  rejection_reason text
+  created_at dateTime
+  updated_at dateTime
+}
+
+Table identity_service.identity_documents {
+  id char [pk]
+  verification_request_id char
+  type string
+  private_storage_key string
+  sha256 char
+  mime string
+  size_bytes unsignedBigInteger
+  uploaded_at dateTime
+  created_at dateTime
+  updated_at dateTime
+}
+
+Table identity_service.business_applications {
+  id char [pk]
+  application_code string
+  applicant_user_id char
+  target_role string
+  status string
+  revision_no unsignedInteger
+  lock_version unsignedInteger
+  draft_data_ciphertext longText
+  submitted_at dateTime
+  reviewed_at dateTime
+  created_at dateTime
+  updated_at dateTime
+}
+
+Table identity_service.application_revisions {
+  id char [pk]
+  application_id char
+  revision_no unsignedInteger
+  snapshot_ciphertext longText
+  submitted_at dateTime
+  submitted_by char
+  created_at dateTime
+  updated_at dateTime
+}
+
+Table identity_service.application_documents {
+  id char [pk]
+  application_id char
+  revision_no unsignedInteger
+  doc_type string
+  private_storage_key string
+  sha256 char
+  mime string
+  size_bytes unsignedBigInteger
+  verification_status string
+  created_at dateTime
+  updated_at dateTime
+}
+
+Table identity_service.application_decisions {
+  id char [pk]
+  application_id char
+  reviewer_user_id char
+  decision string
+  reason text
+  required_changes_json json
+  from_status string
+  to_status string
+  lock_version unsignedInteger
+  decided_at dateTime
+  created_at dateTime
+  updated_at dateTime
+}
+
+Table identity_service.profile_change_requests {
+  id char [pk]
+  user_id char
+  target_type string
+  target_id char
+  requested_fields_ciphertext longText
+  status string
+  reviewed_by char
+  review_reason text
+  reviewed_at dateTime
+  created_at dateTime
+  updated_at dateTime
+}
+
+Table identity_service.invitations {
+  id char [pk]
+  kind string
+  issuer_user_id char
+  recipient_user_id char
+  recipient_email string
+  organization_id char
+  target_role string
+  token_hash char
+  status string
+  expires_at dateTime
+  accepted_at dateTime
+  revoked_at dateTime
+  created_at dateTime
+  updated_at dateTime
+  encrypted_token text
+}
+
+Table identity_service.staff_onboarding {
+  id char [pk]
+  staff_user_id char
+  status string
+  completed_at dateTime
+  created_by char
+  last_verified_at dateTime
+  created_at dateTime
+  updated_at dateTime
+  revision_notes text
+  rejection_reason text
+  reviewed_by char
+}
+
+Table identity_service.staff_onboarding_steps {
+  id char [pk]
+  onboarding_id char
+  step_key string
+  status string
+  evidence_document_id char
+  document_version string
+  completed_at dateTime
+  reviewed_by char
+  created_at dateTime
+  updated_at dateTime
+}
+
+Table identity_service.otp_challenges {
+  id char [pk]
+  user_id char
+  identifier_hash char
+  purpose string
+  otp_hmac char
+  status string
+  attempts unsignedInteger
+  expires_at dateTime
+  resend_available_at dateTime
+  consumed_at dateTime
+  delivery_message_id string
+  delivery_state string
+  created_at dateTime
+  updated_at dateTime
+}
+
+Table identity_service.password_reset_grants {
+  id char [pk]
+  user_id char
+  challenge_id char
+  grant_token_hash char
+  expires_at dateTime
+  consumed_at dateTime
+  created_at dateTime
+  updated_at dateTime
+}
+
+Table identity_service.auth_sessions {
+  id char [pk]
+  session_id string
+  user_id char
+  active_role_assignment_id char
+  active_organization_id char
+  device_name string
+  created_ip string
+  last_seen_at dateTime
+  revoked_at dateTime
+  created_at dateTime
+  updated_at dateTime
+}
+
+Table identity_service.audit_logs {
+  id char [pk]
+  actor_user_id char
+  event_code string
+  target_type string
+  target_id char
+  result string
+  ip_hash char
+  user_agent_hash char
+  request_id string
+  safe_metadata json
+  occurred_at dateTime
+  created_at dateTime
+  updated_at dateTime
+}
+
+Table identity_service.idempotency_records {
+  id char [pk]
+  actor_user_id char
+  actor_bucket string
+  scope string
+  idempotency_key string
+  request_hash char
+  response_status smallInteger
+  response_json json
+  expires_at dateTime
+  created_at dateTime
+  updated_at dateTime
+}
+
+Table identity_service.outbox_events {
+  id char [pk]
+  aggregate_type string
+  aggregate_id char
+  event_type string
+  schema_version unsignedInteger
+  payload_json json
+  occurred_at dateTime
+  published_at dateTime
+  attempts unsignedInteger
+  last_error text
+  created_at dateTime
+  updated_at dateTime
+}
+
+Table identity_service.inbox_consumptions {
+  id char [pk]
+  consumer_name string
+  source_event_id string
+  processed_at dateTime
+  status string
+  error_code string
+  created_at dateTime
+  updated_at dateTime
+}
+
+Table identity_service.user_nik_records {
+  user_id uuid [pk]
+  nik_ciphertext text
+  format_validated_at timestamp
+  locked_at timestamp
+  created_at timestamp
+  updated_at timestamp
+}
+
+Table identity_service.user_addresses {
+  id uuid [pk]
+  user_id char
+  label string
+  recipient_name string
+  phone string
+  address_line text
+  province string
+  city string
+  district string
+  village string
+  postal_code string
+  latitude decimal
+  longitude decimal
+  is_default boolean
+  status string
+  created_at timestamp
+  updated_at timestamp
+}
+
+Ref: identity_service.organizations.approved_application_id > identity_service.business_applications.id
+Ref: identity_service.user_profiles.user_id > identity_service.users.id
+Ref: identity_service.organization_profiles.organization_id > identity_service.organizations.id
+Ref: identity_service.memberships.user_id > identity_service.users.id
+Ref: identity_service.memberships.organization_id > identity_service.organizations.id
+Ref: identity_service.memberships.invitation_id > identity_service.invitations.id
+Ref: identity_service.role_permissions.role_id > identity_service.roles.id
+Ref: identity_service.role_permissions.permission_id > identity_service.permissions.id
+Ref: identity_service.role_assignments.user_id > identity_service.users.id
+Ref: identity_service.role_assignments.role_id > identity_service.roles.id
+Ref: identity_service.role_assignments.membership_id > identity_service.memberships.id
+Ref: identity_service.role_assignments.assigned_by > identity_service.users.id
+Ref: identity_service.external_auth_identities.user_id > identity_service.users.id
+Ref: identity_service.identity_verification_requests.user_id > identity_service.users.id
+Ref: identity_service.identity_verification_requests.reviewed_by > identity_service.users.id
+Ref: identity_service.identity_documents.verification_request_id > identity_service.identity_verification_requests.id
+Ref: identity_service.business_applications.applicant_user_id > identity_service.users.id
+Ref: identity_service.application_revisions.application_id > identity_service.business_applications.id
+Ref: identity_service.application_revisions.submitted_by > identity_service.users.id
+Ref: identity_service.application_documents.application_id > identity_service.business_applications.id
+Ref: identity_service.application_decisions.application_id > identity_service.business_applications.id
+Ref: identity_service.application_decisions.reviewer_user_id > identity_service.users.id
+Ref: identity_service.profile_change_requests.user_id > identity_service.users.id
+Ref: identity_service.profile_change_requests.reviewed_by > identity_service.users.id
+Ref: identity_service.invitations.issuer_user_id > identity_service.users.id
+Ref: identity_service.invitations.recipient_user_id > identity_service.users.id
+Ref: identity_service.invitations.organization_id > identity_service.organizations.id
+Ref: identity_service.staff_onboarding.staff_user_id > identity_service.users.id
+Ref: identity_service.staff_onboarding.created_by > identity_service.users.id
+Ref: identity_service.staff_onboarding.reviewed_by > identity_service.users.id
+Ref: identity_service.staff_onboarding_steps.onboarding_id > identity_service.staff_onboarding.id
+Ref: identity_service.staff_onboarding_steps.reviewed_by > identity_service.users.id
+Ref: identity_service.otp_challenges.user_id > identity_service.users.id
+Ref: identity_service.password_reset_grants.user_id > identity_service.users.id
+Ref: identity_service.password_reset_grants.challenge_id > identity_service.otp_challenges.id
+Ref: identity_service.auth_sessions.user_id > identity_service.users.id
+Ref: identity_service.auth_sessions.active_role_assignment_id > identity_service.role_assignments.id
+Ref: identity_service.auth_sessions.active_organization_id > identity_service.organizations.id
+Ref: identity_service.audit_logs.actor_user_id > identity_service.users.id
+Ref: identity_service.idempotency_records.actor_user_id > identity_service.users.id
+Ref: identity_service.user_nik_records.user_id > identity_service.users.id
+Ref: identity_service.user_addresses.user_id > identity_service.users.id
+
+// ============================================================
+// CATEGORY-SERVICE (10 tables)
+// ============================================================
+
+Table category_service.category_masters {
+  id uuid [pk]
+  code string
+  name string
+  status string
+  sort_order smallInteger
+  created_at timestamp
+  updated_at timestamp
+}
+
+Table category_service.categories {
+  id uuid [pk]
+  master_id uuid
+  name string
+  normalized_name string
+  description text
+  status string
+  lock_version unsignedBigInteger
+  created_at timestamp
+  updated_at timestamp
+}
+
+Table category_service.subcategories {
+  id uuid [pk]
+  category_id uuid
+  name string
+  normalized_name string
+  description text
+  status string
+  lock_version unsignedBigInteger
+  created_at timestamp
+  updated_at timestamp
+}
+
+Table category_service.category_requests {
+  id uuid [pk]
+  request_type string
+  master_id uuid
+  proposed_parent_category_id uuid
+  requester_user_id uuid
+  requester_role string
+  requester_org_id uuid
+  suggested_name string
+  normalized_suggested_name string
+  reason text
+  additional_information text
+  status string
+  duplicate_of_request_id uuid
+  fulfilled_category_id uuid
+  fulfilled_subcategory_id uuid
+  reviewer_user_id uuid
+  review_reason text
+  lock_version unsignedBigInteger
+  reviewed_at dateTime
+  created_at timestamp
+  updated_at timestamp
+}
+
+Table category_service.category_audit_logs {
+  id uuid [pk]
+  request_id string
+  actor_user_id uuid
+  actor_role string
+  actor_org_id uuid
+  action string
+  entity_type string
+  entity_id uuid
+  old_safe_snapshot json
+  new_safe_snapshot json
+  reason text
+  occurred_at dateTime
+  correlation_id string
+}
+
+Table category_service.category_outbox_events {
+  id uuid [pk]
+  event_type string
+  aggregate_type string
+  aggregate_id uuid
+  aggregate_version unsignedBigInteger
+  payload json
+  correlation_id string
+  occurred_at dateTime
+  published_at dateTime
+  attempts smallInteger
+  created_at timestamp
+  updated_at timestamp
+}
+
+Table category_service.category_idempotency_records {
+  id uuid [pk]
+  actor_user_id uuid
+  idempotency_key string
+  request_hash char
+  response_status smallInteger
+  response_body json
+  expires_at dateTime
+  created_at timestamp
+  updated_at timestamp
+}
+
+Table category_service.category_delete_guards {
+  id uuid [pk]
+  node_type string
+  node_id uuid
+  fence_generation unsignedBigInteger
+  fenced_at dateTime
+  released_at dateTime
+  reference_check_evidence json
+  created_at timestamp
+  updated_at timestamp
+}
+
+Table category_service.category_reference_claims {
+  id uuid [pk]
+  category_id uuid
+  consumer_service string
+  consumer_reference_id string
+  state string
+  created_at timestamp
+  updated_at timestamp
+}
+
+Table category_service.subcategory_reference_claims {
+  id uuid [pk]
+  subcategory_id uuid
+  consumer_service string
+  consumer_reference_id string
+  state string
+  created_at timestamp
+  updated_at timestamp
+}
+
+Ref: category_service.categories.master_id > category_service.category_masters.id
+Ref: category_service.subcategories.category_id > category_service.categories.id
+Ref: category_service.category_requests.master_id > category_service.category_masters.id
+Ref: category_service.category_requests.proposed_parent_category_id > category_service.categories.id
+Ref: category_service.category_requests.duplicate_of_request_id > category_service.category_requests.id
+Ref: category_service.category_requests.fulfilled_category_id > category_service.categories.id
+Ref: category_service.category_requests.fulfilled_subcategory_id > category_service.subcategories.id
+Ref: category_service.category_audit_logs.request_id > category_service.category_requests.id
+Ref: category_service.category_reference_claims.category_id > category_service.categories.id
+Ref: category_service.subcategory_reference_claims.subcategory_id > category_service.subcategories.id
+
+// ============================================================
+// PRODUCT-SERVICE (9 tables)
+// ============================================================
+
+Table product_service.products {
+  id uuid [pk]
+  merchant_organization_id uuid
+  created_by_user_id uuid
+  name string
+  normalized_name string
+  description longText
+  brand_name string
+  brand_normalized string
+  category_id uuid
+  subcategory_id uuid
+  status string
+  lock_version unsignedBigInteger
+  deleted_at timestamp
+  created_at timestamp
+  updated_at timestamp
+  warranty_policy json
+}
+
+Table product_service.product_variants {
+  id uuid [pk]
+  product_id uuid
+  attributes_json json
+  attribute_signature char
+  display_name string
+  price_idr unsignedBigInteger
+  stock_qty unsignedBigInteger
+  status string
+  lock_version unsignedBigInteger
+  deleted_at timestamp
+  created_at timestamp
+  updated_at timestamp
+}
+
+Table product_service.product_media {
+  id uuid [pk]
+  product_id uuid
+  variant_id uuid
+  scope string
+  storage_disk string
+  storage_key string
+  original_filename string
+  mime_type string
+  bytes unsignedBigInteger
+  sha256 char
+  width unsignedInteger
+  height unsignedInteger
+  sort_order unsignedInteger
+  is_primary boolean
+  storage_state string
+  deleted_at timestamp
+  created_at timestamp
+  updated_at timestamp
+}
+
+Table product_service.product_category_assignments {
+  id uuid [pk]
+  product_id uuid
+  category_id uuid
+  subcategory_id uuid
+  assigned_by_user_id uuid
+  effective_from dateTime
+  effective_to dateTime
+  category_claim_id uuid
+  subcategory_claim_id uuid
+  operation_id uuid
+  created_at timestamp
+  updated_at timestamp
+}
+
+Table product_service.product_stock_adjustments {
+  id uuid [pk]
+  product_id uuid
+  variant_id uuid
+  actor_user_id uuid
+  actor_org_id uuid
+  before_qty unsignedBigInteger
+  delta_qty bigInteger
+  after_qty unsignedBigInteger
+  reason_code string
+  note text
+  operation_id uuid
+  occurred_at dateTime
+}
+
+Table product_service.product_audit_logs {
+  id uuid [pk]
+  product_id uuid
+  actor_user_id uuid
+  actor_role string
+  actor_org_id uuid
+  action string
+  entity_type string
+  entity_id uuid
+  before_safe json
+  after_safe json
+  reason text
+  request_id string
+  correlation_id string
+  occurred_at dateTime
+}
+
+Table product_service.product_outbox_events {
+  id uuid [pk]
+  product_id uuid
+  event_type string
+  aggregate_version unsignedBigInteger
+  payload json
+  occurred_at dateTime
+  published_at dateTime
+  attempts unsignedInteger
+  correlation_id string
+}
+
+Table product_service.product_inbox_consumptions {
+  id uuid [pk]
+  source_service string
+  event_id uuid
+  aggregate_id uuid
+  aggregate_version unsignedBigInteger
+  processed_at dateTime
+  payload_hash char
+}
+
+Table product_service.product_idempotency_records {
+  id uuid [pk]
+  actor_user_id uuid
+  idempotency_key string
+  request_hash char
+  response_status unsignedSmallInteger
+  response_body json
+  expires_at dateTime
+  created_at timestamp
+  updated_at timestamp
+}
+
+Ref: product_service.product_variants.product_id > product_service.products.id
+Ref: product_service.product_media.product_id > product_service.products.id
+Ref: product_service.product_media.variant_id > product_service.product_variants.id
+Ref: product_service.product_category_assignments.product_id > product_service.products.id
+Ref: product_service.product_stock_adjustments.product_id > product_service.products.id
+Ref: product_service.product_stock_adjustments.variant_id > product_service.product_variants.id
+Ref: product_service.product_audit_logs.product_id > product_service.products.id
+Ref: product_service.product_outbox_events.product_id > product_service.products.id
+
+// ============================================================
+// SERVICE-SERVICE (15 tables)
+// ============================================================
+
+Table service_service.service_definitions {
+  id uuid [pk]
+  code string
+  name string
+  normalized_name string
+  category_id uuid
+  subcategory_id uuid
+  description text
+  status string
+  created_by_user_id uuid
+  lock_version unsignedBigInteger
+  deleted_at softDeletesTz
+  created_at timestamp
+  updated_at timestamp
+}
+
+Table service_service.capabilities {
+  id uuid [pk]
+  code string
+  name string
+  normalized_name string
+  description text
+  status string
+  created_by_user_id uuid
+  lock_version unsignedBigInteger
+  deleted_at softDeletesTz
+  created_at timestamp
+  updated_at timestamp
+}
+
+Table service_service.service_definition_capabilities {
+  definition_id uuid
+  capability_id uuid
+  created_at timestamp
+  updated_at timestamp
+}
+
+Table service_service.service_definition_media {
+  id uuid [pk]
+  definition_id uuid
+  storage_disk string
+  storage_key string
+  mime_type string
+  bytes unsignedBigInteger
+  sort_order unsignedInteger
+  is_primary boolean
+  storage_state string
+  deleted_at softDeletesTz
+  created_at timestamp
+  updated_at timestamp
+}
+
+Table service_service.service_offerings {
+  id uuid [pk]
+  provider_organization_id uuid
+  service_definition_id uuid
+  created_by_user_id uuid
+  display_name string
+  normalized_display_name string
+  description text
+  included_items json
+  excluded_items json
+  customer_requirements json
+  price_model string
+  min_price_idr unsignedBigInteger
+  max_price_idr unsignedBigInteger
+  currency char
+  survey_availability string
+  survey_requirement string
+  survey_fee_model string
+  survey_fee_idr unsignedBigInteger
+  duration_min unsignedInteger
+  duration_max unsignedInteger
+  duration_unit string
+  status string
+  lock_version unsignedBigInteger
+  activated_at dateTime
+  deleted_at softDeletesTz
+  created_at timestamp
+  updated_at timestamp
+  warranty_config json
+}
+
+Table service_service.service_coverage_cities {
+  id uuid [pk]
+  offering_id uuid
+  city_code string
+  city_label_snapshot string
+  created_at timestamp
+  updated_at timestamp
+}
+
+Table service_service.service_offering_media {
+  id uuid [pk]
+  offering_id uuid
+  storage_disk string
+  storage_key string
+  mime_type string
+  bytes unsignedBigInteger
+  sha256 char
+  sort_order unsignedInteger
+  is_primary boolean
+  storage_state string
+  deleted_at softDeletesTz
+  created_at timestamp
+  updated_at timestamp
+}
+
+Table service_service.service_offering_capabilities {
+  offering_id uuid
+  capability_id uuid
+  created_at timestamp
+  updated_at timestamp
+}
+
+Table service_service.worker_capabilities {
+  id uuid [pk]
+  worker_user_id uuid
+  provider_organization_id uuid
+  capability_id uuid
+  status string
+  recorded_by_user_id uuid
+  lock_version unsignedBigInteger
+  recorded_at dateTime
+  deleted_at softDeletesTz
+  created_at timestamp
+  updated_at timestamp
+}
+
+Table service_service.service_definition_requests {
+  id uuid [pk]
+  requester_user_id uuid
+  provider_organization_id uuid
+  proposed_name string
+  normalized_name string
+  category_id uuid
+  subcategory_id uuid
+  reason text
+  status string
+  reviewer_user_id uuid
+  review_note text
+  fulfilled_definition_id uuid
+  lock_version unsignedBigInteger
+  created_at timestamp
+  updated_at timestamp
+}
+
+Table service_service.service_category_reference_history {
+  id uuid [pk]
+  definition_id uuid
+  offering_id uuid
+  category_id uuid
+  subcategory_id uuid
+  category_claim_id uuid
+  subcategory_claim_id uuid
+  operation_id uuid
+  effective_from dateTime
+  effective_to dateTime
+  created_at timestamp
+  updated_at timestamp
+}
+
+Table service_service.service_audit_logs {
+  id uuid [pk]
+  entity_type string
+  entity_id uuid
+  offering_id uuid
+  actor_user_id uuid
+  actor_role string
+  actor_org_id uuid
+  action string
+  safe_before json
+  safe_after json
+  reason text
+  request_id string
+  occurred_at dateTime
+  created_at timestamp
+  updated_at timestamp
+}
+
+Table service_service.service_outbox_events {
+  id uuid [pk]
+  aggregate_type string
+  aggregate_id uuid
+  offering_id uuid
+  event_type string
+  aggregate_version unsignedBigInteger
+  payload json
+  occurred_at dateTime
+  published_at dateTime
+  attempts integer
+  correlation_id string
+  created_at timestamp
+  updated_at timestamp
+}
+
+Table service_service.service_inbox_consumptions {
+  id uuid [pk]
+  source_service string
+  event_id uuid
+  aggregate_id uuid
+  aggregate_version unsignedBigInteger
+  payload_hash char
+  processed_at dateTime
+  created_at timestamp
+  updated_at timestamp
+}
+
+Table service_service.service_idempotency_records {
+  id uuid [pk]
+  actor_key string
+  route_key string
+  idempotency_key string
+  request_hash char
+  response_status smallInteger
+  response_body json
+  expires_at dateTime
+  created_at timestamp
+  updated_at timestamp
+}
+
+Ref: service_service.service_definition_capabilities.definition_id > service_service.service_definitions.id
+Ref: service_service.service_definition_capabilities.capability_id > service_service.capabilities.id
+Ref: service_service.service_definition_media.definition_id > service_service.service_definitions.id
+Ref: service_service.service_offerings.service_definition_id > service_service.service_definitions.id
+Ref: service_service.service_coverage_cities.offering_id > service_service.service_offerings.id
+Ref: service_service.service_offering_media.offering_id > service_service.service_offerings.id
+Ref: service_service.service_offering_capabilities.offering_id > service_service.service_offerings.id
+Ref: service_service.service_offering_capabilities.capability_id > service_service.capabilities.id
+Ref: service_service.worker_capabilities.capability_id > service_service.capabilities.id
+Ref: service_service.service_definition_requests.fulfilled_definition_id > service_service.service_definitions.id
+Ref: service_service.service_category_reference_history.definition_id > service_service.service_definitions.id
+Ref: service_service.service_category_reference_history.offering_id > service_service.service_offerings.id
+Ref: service_service.service_audit_logs.offering_id > service_service.service_offerings.id
+Ref: service_service.service_outbox_events.offering_id > service_service.service_offerings.id
+
+// ============================================================
+// ORDER-BARANG-SERVICE (19 tables)
+// ============================================================
+
+Table order_barang_service.carts {
+  id char [pk]
+  customer_id string
+  cart_state string
+  version unsignedInteger
+  created_at timestamp
+  updated_at timestamp
+}
+
+Table order_barang_service.cart_items {
+  id char [pk]
+  cart_id char
+  merchant_org_id string
+  product_id string
+  variant_id string
+  quantity unsignedInteger
+  added_at timestamp
+  created_at timestamp
+  updated_at timestamp
+}
+
+Table order_barang_service.merchant_delivery_settings {
+  id char [pk]
+  merchant_org_id string
+  is_enabled boolean
+  origin_reference_id string
+  origin_lat decimal
+  origin_lng decimal
+  origin_region_code string
+  maximum_distance_km decimal
+  distance_method string
+  operational_note string
+  version unsignedInteger
+  last_updated_by string
+  created_at timestamp
+  updated_at timestamp
+}
+
+Table order_barang_service.merchant_delivery_tiers {
+  id char [pk]
+  delivery_setting_id char
+  setting_version unsignedInteger
+  from_km decimal
+  to_km decimal
+  shipping_fee_idr unsignedBigInteger
+  position unsignedSmallInteger
+  created_at timestamp
+  updated_at timestamp
+}
+
+Table order_barang_service.checkout_groups {
+  id char [pk]
+  customer_id string
+  address_id string
+  recipient_snapshot json
+  address_snapshot json
+  selected_items_hash char
+  idempotency_key string
+  quote_revision unsignedInteger
+  orchestration_status string
+  payment_status_projection string
+  finance_quote_hash char
+  finance_payment_id string
+  customer_total_idr unsignedBigInteger
+  currency char
+  finance_expires_at timestamp
+  failure_code string
+  version unsignedInteger
+  created_at timestamp
+  updated_at timestamp
+  selected_cart_item_ids json
+}
+
+Table order_barang_service.orders {
+  id char [pk]
+  order_number string
+  checkout_group_id char
+  customer_id string
+  merchant_org_id string
+  merchant_display_snapshot json
+  address_id string
+  recipient_snapshot json
+  address_snapshot json
+  origin_snapshot json
+  shipping_snapshot json
+  product_subtotal_idr unsignedBigInteger
+  shipping_customer_idr unsignedBigInteger
+  app_fee_allocated_idr unsignedBigInteger
+  customer_tax_allocated_idr unsignedBigInteger
+  discount_allocated_idr unsignedBigInteger
+  discount_bearer string
+  customer_total_idr unsignedBigInteger
+  finance_allocation_reference string
+  payment_status_projection string
+  status string
+  active_cancellation_request_id char
+  notes text
+  delivered_at timestamp
+  completed_at timestamp
+  cancelled_at timestamp
+  cancel_reason_code string
+  version unsignedInteger
+  created_at timestamp
+  updated_at timestamp
+  is_hold_active boolean
+  hold_reason string
+  hold_applied_at timestamp
+  hold_event_id string
+  hold_source_service string
+  hold_sequence unsignedInteger
+}
+
+Table order_barang_service.order_items {
+  id char [pk]
+  order_id char
+  product_id string
+  variant_id string
+  product_snapshot json
+  variant_snapshot json
+  product_image_ref string
+  quantity unsignedInteger
+  unit_price_idr unsignedBigInteger
+  line_subtotal_idr unsignedBigInteger
+  created_at timestamp
+  updated_at timestamp
+}
+
+Table order_barang_service.order_status_histories {
+  id char [pk]
+  order_id char
+  previous_status string
+  new_status string
+  action string
+  actor_id string
+  actor_role string
+  source_service string
+  reason_code string
+  reason_note string
+  related_event_id string
+  order_version unsignedInteger
+  occurred_at timestamp
+}
+
+Table order_barang_service.order_stock_reservations {
+  id char [pk]
+  order_id char
+  order_item_id char
+  variant_id string
+  remote_reservation_id string
+  quantity unsignedInteger
+  reservation_status string
+  reserved_until timestamp
+  last_sync_at timestamp
+  attempt_count unsignedInteger
+  last_error_code string
+  created_at timestamp
+  updated_at timestamp
+}
+
+Table order_barang_service.deliveries {
+  id char [pk]
+  order_id char
+  service_type string
+  status string
+  courier_method string
+  provider string
+  booking_reference string
+  tracking_url string
+  courier_name_ciphertext text
+  courier_phone_ciphertext text
+  picked_up_at timestamp
+  delivered_at timestamp
+  recipient_name string
+  proof_reference longText
+  proof_verified boolean
+  last_failure_code string
+  attempt_count unsignedInteger
+  version unsignedInteger
+  created_at timestamp
+  updated_at timestamp
+}
+
+Table order_barang_service.delivery_attempts {
+  id char [pk]
+  delivery_id char
+  attempt_no unsignedInteger
+  courier_method string
+  failure_reason_code string
+  outcome string
+  attempted_at timestamp
+  note string
+  created_at timestamp
+  updated_at timestamp
+}
+
+Table order_barang_service.delivery_events {
+  id char [pk]
+  delivery_id char
+  event_type string
+  actor_id string
+  evidence_reference longText
+  event_payload json
+  occurred_at timestamp
+  created_at timestamp
+  updated_at timestamp
+}
+
+Table order_barang_service.cancellation_requests {
+  id char [pk]
+  order_id char
+  requested_by_id string
+  reason_code string
+  reason_note string
+  status string
+  requested_at timestamp
+  response_deadline_at dateTime
+  merchant_schedule_source string
+  merchant_schedule_version string
+  merchant_timezone string
+  operational_schedule_snapshot json
+  decided_at dateTime
+  decision_source string
+  decision_actor_id string
+  decision_reason string
+  decision_note string
+  version unsignedInteger
+  created_at timestamp
+  updated_at timestamp
+}
+
+Table order_barang_service.payment_projections {
+  id char [pk]
+  checkout_group_id char
+  finance_payment_id string
+  payment_status string
+  amount_idr unsignedBigInteger
+  currency char
+  paid_at timestamp
+  expires_at timestamp
+  finance_event_id string
+  finance_event_version unsignedInteger
+  last_verified_at timestamp
+  created_at timestamp
+  updated_at timestamp
+}
+
+Table order_barang_service.order_audit_logs {
+  id char [pk]
+  order_id char
+  checkout_group_id char
+  actor_id string
+  actor_role string
+  action string
+  before_state json
+  after_state json
+  result string
+  correlation_id string
+  occurred_at timestamp
+}
+
+Table order_barang_service.integration_inbox_events {
+  id char [pk]
+  source_service string
+  source_event_id string
+  event_type string
+  aggregate_id string
+  payload_hash char
+  payload_json json
+  status string
+  received_at timestamp
+  processed_at timestamp
+  attempt_count unsignedInteger
+  last_error string
+  created_at timestamp
+  updated_at timestamp
+}
+
+Table order_barang_service.integration_outbox_events {
+  id char [pk]
+  destination_service string
+  event_type string
+  aggregate_type string
+  aggregate_id string
+  aggregate_version unsignedInteger
+  payload_json json
+  status string
+  available_at timestamp
+  attempt_count unsignedInteger
+  next_attempt_at timestamp
+  sent_at timestamp
+  last_error string
+  correlation_id string
+  created_at timestamp
+  updated_at timestamp
+  claimed_by string
+  claimed_at timestamp
+  lease_expires_at timestamp
+}
+
+Table order_barang_service.idempotency_records {
+  id char [pk]
+  actor_scope string
+  route_key string
+  idempotency_key string
+  request_hash char
+  response_status unsignedSmallInteger
+  response_body json
+  state string
+  created_at timestamp
+  expires_at timestamp
+}
+
+Table order_barang_service.order_replacements {
+  id ulid [pk]
+  case_id string
+  source_order_id string
+  merchant_org_id string
+  customer_id string
+  items_json json
+  status string
+  waybill_number string
+  courier_name string
+  proof_of_delivery text
+  shipped_at timestamp
+  delivered_at timestamp
+  created_at timestamp
+  updated_at timestamp
+  uniq_order_replacements_case_id dropUnique
+}
+
+Ref: order_barang_service.cart_items.cart_id > order_barang_service.carts.id
+Ref: order_barang_service.merchant_delivery_tiers.delivery_setting_id > order_barang_service.merchant_delivery_settings.id
+Ref: order_barang_service.orders.checkout_group_id > order_barang_service.checkout_groups.id
+Ref: order_barang_service.order_items.order_id > order_barang_service.orders.id
+Ref: order_barang_service.order_status_histories.order_id > order_barang_service.orders.id
+Ref: order_barang_service.order_stock_reservations.order_id > order_barang_service.orders.id
+Ref: order_barang_service.order_stock_reservations.order_item_id > order_barang_service.order_items.id
+Ref: order_barang_service.deliveries.order_id > order_barang_service.orders.id
+Ref: order_barang_service.delivery_attempts.delivery_id > order_barang_service.deliveries.id
+Ref: order_barang_service.delivery_events.delivery_id > order_barang_service.deliveries.id
+Ref: order_barang_service.cancellation_requests.order_id > order_barang_service.orders.id
+Ref: order_barang_service.payment_projections.checkout_group_id > order_barang_service.checkout_groups.id
+Ref: order_barang_service.order_audit_logs.order_id > order_barang_service.orders.id
+Ref: order_barang_service.order_audit_logs.checkout_group_id > order_barang_service.checkout_groups.id
+
+// ============================================================
+// ORDER-JASA-SERVICE (24 tables)
+// ============================================================
+
+Table order_jasa_service.service_orders {
+  id char [pk]
+  order_no string
+  customer_id string
+  provider_org_id string
+  service_offering_id string
+  service_offering_version string
+  service_snapshot json
+  recipient_snapshot json
+  address_snapshot json
+  complaint_text text
+  symptoms_json json
+  customer_media_refs json
+  diagnosis_fee_idr unsignedBigInteger
+  diagnosis_fee_exemption_type string
+  status string
+  phase string
+  cancel_reason_code string
+  original_order_id char
+  version unsignedBigInteger
+  completed_at dateTime
+  cancelled_at dateTime
+  created_at dateTime
+  updated_at dateTime
+  provider_decision_status string
+  provider_decision_at dateTime
+  provider_decision_by string
+  provider_rejection_reason text
+}
+
+Table order_jasa_service.service_bookings {
+  id char [pk]
+  order_id char
+  customer_id string
+  provider_org_id string
+  scheduled_start_at dateTime
+  scheduled_end_at dateTime
+  timezone string
+  slot_reference string
+  status string
+  schedule_revision integer
+  created_at dateTime
+  updated_at dateTime
+}
+
+Table order_jasa_service.booking_schedule_revisions {
+  id char [pk]
+  booking_id char
+  revision_no integer
+  proposed_by_type string
+  proposed_by_id string
+  old_start_at dateTime
+  old_end_at dateTime
+  new_start_at dateTime
+  new_end_at dateTime
+  reason text
+  status string
+  customer_decided_at dateTime
+  created_at dateTime
+  updated_at dateTime
+}
+
+Table order_jasa_service.worker_assignment_attempts {
+  id char [pk]
+  booking_id char
+  order_id char
+  attempt_no integer
+  worker_id string
+  provider_org_id string
+  status string
+  assigned_by_id string
+  assigned_at dateTime
+  response_due_at dateTime
+  accepted_at dateTime
+  rejected_at dateTime
+  rejection_reason_code string
+  rejection_notes text
+  expiry_reason string
+  worker_capability_snapshot json
+  worker_membership_snapshot json
+  version unsignedBigInteger
+  created_at dateTime
+  updated_at dateTime
+}
+
+Table order_jasa_service.booking_active_assignments {
+  booking_id char [pk]
+  attempt_id char
+  worker_id string
+  status string
+  assigned_at dateTime
+  created_at dateTime
+  updated_at dateTime
+}
+
+Table order_jasa_service.service_visits {
+  id char [pk]
+  order_id char
+  assignment_id char
+  worker_id string
+  status string
+  otw_at dateTime
+  arrived_at dateTime
+  diagnosis_started_at dateTime
+  diagnosis_submitted_at dateTime
+  visit_closed_at dateTime
+  visit_close_reason string
+  version unsignedBigInteger
+  created_at dateTime
+  updated_at dateTime
+}
+
+Table order_jasa_service.diagnosis_versions {
+  id char [pk]
+  order_id char
+  visit_id char
+  version_no integer
+  status string
+  worker_id string
+  initial_condition text
+  findings text
+  suspected_cause text
+  recommended_actions text
+  safety_notes text
+  diagnosis_photo_refs json
+  work_subtotal_idr unsignedBigInteger
+  provider_part_subtotal_idr unsignedBigInteger
+  service_total_base_idr unsignedBigInteger
+  currency string
+  price_snapshot_hash string
+  submitted_at dateTime
+  published_to_customer_at dateTime
+  remote_response_due_at dateTime
+  client_visibility_evidence_json json
+  created_at dateTime
+  updated_at dateTime
+}
+
+Table order_jasa_service.service_work_items {
+  id char [pk]
+  diagnosis_version_id char
+  line_no integer
+  name string
+  description text
+  quantity unsignedInteger
+  unit string
+  unit_price_idr unsignedBigInteger
+  subtotal_idr unsignedBigInteger
+  created_at dateTime
+  updated_at dateTime
+}
+
+Table order_jasa_service.service_part_items {
+  id char [pk]
+  diagnosis_version_id char
+  line_no integer
+  part_name string
+  specification text
+  source string
+  quantity unsignedInteger
+  unit string
+  unit_price_idr unsignedBigInteger
+  subtotal_idr unsignedBigInteger
+  related_product_id string
+  related_product_order_id string
+  availability_status string
+  compatibility_check_status string
+  worker_note text
+  created_at dateTime
+  updated_at dateTime
+}
+
+Table order_jasa_service.customer_consents {
+  id char [pk]
+  order_id char
+  diagnosis_version_id char
+  method string
+  decision string
+  recorded_by_type string
+  recorded_by_id string
+  customer_id string
+  statement_acknowledged boolean
+  customer_present_reported boolean
+  submitted_at dateTime
+  remote_due_at dateTime
+  price_snapshot_hash string
+  client_context_json json
+  issue_reference string
+  created_at dateTime
+  updated_at dateTime
+}
+
+Table order_jasa_service.service_executions {
+  id char [pk]
+  order_id char
+  visit_id char
+  diagnosis_version_id char
+  consent_id char
+  worker_id string
+  status string
+  started_at dateTime
+  finished_at dateTime
+  summary text
+  test_result text
+  actual_part_usage_json json
+  completion_evidence_validated_at dateTime
+  version unsignedBigInteger
+  created_at dateTime
+  updated_at dateTime
+}
+
+Table order_jasa_service.execution_evidence {
+  id char [pk]
+  execution_id char
+  evidence_type string
+  media_reference string
+  sha256 string
+  mime string
+  size_bytes unsignedBigInteger
+  capture_at dateTime
+  uploaded_by string
+  ordinal integer
+  created_at dateTime
+  updated_at dateTime
+}
+
+Table order_jasa_service.service_payment_obligations {
+  id char [pk]
+  order_id char
+  purpose string
+  pricing_snapshot_id string
+  approved_diagnosis_version_id char
+  principal_idr unsignedBigInteger
+  currency string
+  state string
+  finance_obligation_ref string
+  active_finance_payment_id string
+  paid_at dateTime
+  payment_due_at dateTime
+  version unsignedBigInteger
+  created_at dateTime
+  updated_at dateTime
+  fee_snapshot json
+}
+
+Table order_jasa_service.service_payment_attempts {
+  id char [pk]
+  obligation_id char
+  attempt_no integer
+  finance_payment_id string
+  finance_invoice_ref string
+  method string
+  reported_status string
+  amount_due_idr unsignedBigInteger
+  issued_at dateTime
+  expires_at dateTime
+  status_last_verified_at dateTime
+  finance_event_id string
+  is_current boolean
+  created_at dateTime
+  updated_at dateTime
+}
+
+Table order_jasa_service.service_finance_entitlement_refs {
+  id char [pk]
+  order_id char
+  purpose string
+  finance_entitlement_id string
+  finance_event_id string
+  hold_status string
+  release_eligible_at dateTime
+  net_provider_idr unsignedBigInteger
+  payment_allocation_reference string
+  created_at dateTime
+  updated_at dateTime
+}
+
+Table order_jasa_service.cancellation_records {
+  id char [pk]
+  order_id char
+  cancelled_by_type string
+  cancelled_by_id string
+  reason_code string
+  reason_text text
+  status_at_cancel string
+  diagnosis_fulfilled boolean
+  diagnosis_evidence_ref string
+  refund_eligibility_snapshot string
+  refund_finance_ref string
+  cancelled_at dateTime
+  created_at dateTime
+  updated_at dateTime
+}
+
+Table order_jasa_service.operational_issues {
+  id char [pk]
+  issue_no string
+  order_id char
+  reported_by_role string
+  reported_by_id string
+  issue_kind string
+  status string
+  description text
+  evidence_refs json
+  affects_completion boolean
+  affects_funds boolean
+  authority_ref string
+  resolution_code string
+  resolved_at dateTime
+  created_at dateTime
+  updated_at dateTime
+}
+
+Table order_jasa_service.followup_order_drafts {
+  id char [pk]
+  origin_order_id char
+  customer_id string
+  provider_org_id string
+  diagnosis_version_id char
+  service_offering_id string
+  draft_snapshot json
+  diagnosis_reuse_entitlement_hash string
+  status string
+  activated_order_id char
+  eligibility_reason string
+  expires_at dateTime
+  created_at dateTime
+  updated_at dateTime
+}
+
+Table order_jasa_service.service_order_events {
+  id char [pk]
+  order_id char
+  sequence_no unsignedInteger
+  event_type string
+  actor_type string
+  actor_id string
+  from_state string
+  to_state string
+  metadata_json json
+  occurred_at dateTime
+}
+
+Table order_jasa_service.order_audit_logs {
+  id char [pk]
+  request_id string
+  actor string
+  action string
+  resource string
+  old_version unsignedBigInteger
+  new_version unsignedBigInteger
+  reason text
+  ip_hash string
+  created_at dateTime
+}
+
+Table order_jasa_service.integration_outbox_events {
+  event_id char [pk]
+  aggregate_type string
+  aggregate_id string
+  aggregate_version unsignedBigInteger
+  event_type string
+  schema_version integer
+  payload_json json
+  destination string
+  status string
+  attempts integer
+  next_retry_at dateTime
+  locked_by string
+  locked_until dateTime
+  delivered_at dateTime
+  created_at dateTime
+  updated_at dateTime
+}
+
+Table order_jasa_service.integration_inbox_events {
+  id char [pk]
+  producer string
+  source_event_id string
+  event_type string
+  schema_version integer
+  payload_hash string
+  processing_status string
+  last_error text
+  received_at dateTime
+  processed_at dateTime
+}
+
+Table order_jasa_service.idempotency_records {
+  id char [pk]
+  actor_scope string
+  operation string
+  key_hash string
+  request_hash string
+  response_status integer
+  response_body_redacted longText
+  state string
+  recovery_state string
+  lease_token string
+  fencing_version unsignedBigInteger
+  payload_size_bytes unsignedInteger
+  expires_at dateTime
+  created_at dateTime
+  updated_at dateTime
+}
+
+Table order_jasa_service.service_warranty_jobs {
+  id ulid [pk]
+  case_id string
+  source_order_id string
+  provider_org_id string
+  customer_id string
+  badge string
+  scope_description text
+  price_idr integer
+  status string
+  worker_id string
+  completion_evidence text
+  completed_at timestamp
+  created_at timestamp
+  updated_at timestamp
+  uniq_service_warranty_jobs_case_id dropUnique
+}
+
+Ref: order_jasa_service.service_bookings.order_id > order_jasa_service.service_orders.id
+Ref: order_jasa_service.booking_schedule_revisions.booking_id > order_jasa_service.service_bookings.id
+Ref: order_jasa_service.worker_assignment_attempts.booking_id > order_jasa_service.service_bookings.id
+Ref: order_jasa_service.worker_assignment_attempts.order_id > order_jasa_service.service_orders.id
+Ref: order_jasa_service.booking_active_assignments.booking_id > order_jasa_service.service_bookings.id
+Ref: order_jasa_service.booking_active_assignments.attempt_id > order_jasa_service.worker_assignment_attempts.id
+Ref: order_jasa_service.service_visits.order_id > order_jasa_service.service_orders.id
+Ref: order_jasa_service.service_visits.assignment_id > order_jasa_service.worker_assignment_attempts.id
+Ref: order_jasa_service.diagnosis_versions.order_id > order_jasa_service.service_orders.id
+Ref: order_jasa_service.diagnosis_versions.visit_id > order_jasa_service.service_visits.id
+Ref: order_jasa_service.service_work_items.diagnosis_version_id > order_jasa_service.diagnosis_versions.id
+Ref: order_jasa_service.service_part_items.diagnosis_version_id > order_jasa_service.diagnosis_versions.id
+Ref: order_jasa_service.customer_consents.order_id > order_jasa_service.service_orders.id
+Ref: order_jasa_service.customer_consents.diagnosis_version_id > order_jasa_service.diagnosis_versions.id
+Ref: order_jasa_service.service_executions.order_id > order_jasa_service.service_orders.id
+Ref: order_jasa_service.service_executions.visit_id > order_jasa_service.service_visits.id
+Ref: order_jasa_service.service_executions.diagnosis_version_id > order_jasa_service.diagnosis_versions.id
+Ref: order_jasa_service.service_executions.consent_id > order_jasa_service.customer_consents.id
+Ref: order_jasa_service.execution_evidence.execution_id > order_jasa_service.service_executions.id
+Ref: order_jasa_service.service_payment_obligations.order_id > order_jasa_service.service_orders.id
+Ref: order_jasa_service.service_payment_attempts.obligation_id > order_jasa_service.service_payment_obligations.id
+Ref: order_jasa_service.service_finance_entitlement_refs.order_id > order_jasa_service.service_orders.id
+Ref: order_jasa_service.cancellation_records.order_id > order_jasa_service.service_orders.id
+Ref: order_jasa_service.operational_issues.order_id > order_jasa_service.service_orders.id
+Ref: order_jasa_service.followup_order_drafts.origin_order_id > order_jasa_service.service_orders.id
+Ref: order_jasa_service.followup_order_drafts.diagnosis_version_id > order_jasa_service.diagnosis_versions.id
+Ref: order_jasa_service.service_order_events.order_id > order_jasa_service.service_orders.id
+
+// ============================================================
+// FINANCE-SERVICE (20 tables)
+// ============================================================
+
+Table finance_service.fee_policy_groups {
+  id char [pk]
+  slug string
+  display_name string
+  description text
+  business_status string
+  created_by_user_id string
+  created_at timestamp
+  updated_at timestamp
+}
+
+Table finance_service.fee_policy_versions {
+  id char [pk]
+  group_id char
+  version_no unsignedInteger
+  status string
+  effective_from dateTime
+  effective_until dateTime
+  change_reason text
+  created_by_user_id string
+  published_by_user_id string
+  published_at dateTime
+  snapshot_hash char
+  created_at timestamp
+  updated_at timestamp
+}
+
+Table finance_service.fee_policy_targets {
+  id char [pk]
+  version_id char
+  policy_code string
+  scope string
+  payer_type string
+  fee_type string
+  fixed_amount_idr bigInteger
+  percentage_rate decimal
+  charge_scope string
+  calculation_base string
+  rounding_method string
+  min_fee_idr bigInteger
+  max_fee_idr bigInteger
+  created_at timestamp
+  updated_at timestamp
+}
+
+Table finance_service.tax_rule_references {
+  id char [pk]
+  tax_code string
+  version_no integer
+  tax_type string
+  liable_party string
+  taxable_base_code string
+  rate decimal
+  source_reference text
+  verification_status string
+  effective_from dateTime
+  effective_until dateTime
+  reviewed_by_user_id string
+  created_at timestamp
+  updated_at timestamp
+}
+
+Table finance_service.finance_checkouts {
+  id char [pk]
+  checkout_group_id string
+  customer_id string
+  currency char
+  status string
+  product_subtotal_idr bigInteger
+  shipping_total_idr bigInteger
+  customer_app_fee_idr bigInteger
+  customer_tax_total_idr bigInteger
+  discount_total_idr bigInteger
+  customer_payable_total_idr bigInteger
+  pricing_policy_snapshot json
+  tax_snapshot json
+  checkout_payload_hash char
+  expires_at dateTime
+  quoted_at dateTime
+  created_at timestamp
+  updated_at timestamp
+}
+
+Table finance_service.payment_intents {
+  id char [pk]
+  finance_checkout_id char
+  method string
+  provider string
+  provider_reference string
+  instruction_payload json
+  amount_idr bigInteger
+  currency char
+  status string
+  issued_at dateTime
+  expires_at dateTime
+  paid_at dateTime
+  last_provider_event_id string
+  is_active tinyInteger
+  created_at timestamp
+  updated_at timestamp
+}
+
+Table finance_service.payment_allocations {
+  id char [pk]
+  finance_checkout_id char
+  merchant_order_id string
+  merchant_org_id string
+  customer_id string
+  product_subtotal_idr bigInteger
+  shipping_customer_idr bigInteger
+  app_fee_allocated_idr bigInteger
+  customer_tax_allocated_idr bigInteger
+  discount_allocated_idr bigInteger
+  customer_total_idr bigInteger
+  merchant_commission_idr bigInteger
+  merchant_tax_or_withholding_idr bigInteger
+  merchant_net_entitlement_idr bigInteger
+  fee_snapshot json
+  allocation_rank integer
+  status string
+  created_at timestamp
+  updated_at timestamp
+}
+
+Table finance_service.payment_events {
+  id char [pk]
+  payment_intent_id char
+  provider string
+  provider_event_id string
+  event_type string
+  reported_amount_idr bigInteger
+  provider_occurred_at dateTime
+  received_at dateTime
+  validation_result string
+  payload json
+  created_at timestamp
+  updated_at timestamp
+}
+
+Table finance_service.held_order_funds {
+  id char [pk]
+  payment_allocation_id char
+  status string
+  gross_held_idr bigInteger
+  merchant_entitlement_idr bigInteger
+  completed_at dateTime
+  eligible_release_at dateTime
+  hold_reason_code string
+  hold_source string
+  released_at dateTime
+  refunded_at dateTime
+  order_event_version bigInteger
+  created_at timestamp
+  updated_at timestamp
+}
+
+Table finance_service.spay_accounts {
+  id char [pk]
+  owner_type string
+  owner_external_id string
+  currency char
+  available_idr bigInteger
+  withdrawal_locked_idr bigInteger
+  account_status string
+  last_movement_at dateTime
+  created_at timestamp
+  updated_at timestamp
+}
+
+Table finance_service.spay_movements {
+  id char [pk]
+  spay_account_id char
+  movement_type string
+  direction string
+  amount_idr bigInteger
+  source_type string
+  source_id string
+  available_before_idr bigInteger
+  available_after_idr bigInteger
+  locked_before_idr bigInteger
+  locked_after_idr bigInteger
+  created_at dateTime
+}
+
+Table finance_service.refund_transactions {
+  id char [pk]
+  payment_allocation_id char
+  payment_intent_id char
+  customer_spay_account_id char
+  refund_reason_scope string
+  order_cancellation_event_id string
+  requested_amount_idr bigInteger
+  funded_amount_idr bigInteger
+  credited_amount_idr bigInteger
+  status string
+  source_funding_reference string
+  funded_at dateTime
+  credited_at dateTime
+  failure_code string
+  created_at timestamp
+  updated_at timestamp
+}
+
+Table finance_service.bank_destinations {
+  id char [pk]
+  owner_type string
+  owner_external_id string
+  bank_code string
+  account_number_ciphertext text
+  account_number_hmac char
+  account_last4 char
+  account_holder_name_ciphertext text
+  account_holder_name_masked string
+  verification_status string
+  verification_method string
+  verified_at dateTime
+  is_default tinyInteger
+  created_by_user_id string
+  created_at timestamp
+  updated_at timestamp
+}
+
+Table finance_service.withdrawal_requests {
+  id char [pk]
+  spay_account_id char
+  bank_destination_id char
+  requested_by_user_id string
+  requested_amount_idr bigInteger
+  transfer_fee_idr bigInteger
+  net_to_bank_idr bigInteger
+  status string
+  idempotency_key_hash char
+  provider string
+  provider_reference string
+  step_up_proof_reference string
+  bank_snapshot_masked json
+  initiated_at dateTime
+  completed_at dateTime
+  failure_code string
+  created_at timestamp
+  updated_at timestamp
+}
+
+Table finance_service.payout_events {
+  id char [pk]
+  withdrawal_request_id char
+  provider string
+  provider_event_id string
+  event_type string
+  reported_net_idr bigInteger
+  validation_result string
+  payload json
+  received_at dateTime
+  created_at timestamp
+  updated_at timestamp
+}
+
+Table finance_service.ledger_journals {
+  id char [pk]
+  journal_type string
+  source_type string
+  source_id string
+  payment_intent_id char
+  refund_transaction_id char
+  withdrawal_request_id char
+  currency char
+  posted_at dateTime
+  description string
+  created_at dateTime
+}
+
+Table finance_service.ledger_lines {
+  id char [pk]
+  ledger_journal_id char
+  account_code string
+  owner_type string
+  owner_external_id string
+  entry_side string
+  amount_idr bigInteger
+  created_at dateTime
+}
+
+Table finance_service.outbox_events {
+  id char [pk]
+  event_id char
+  event_type string
+  aggregate_type string
+  aggregate_id string
+  payload json
+  schema_version unsignedSmallInteger
+  dispatch_status string
+  attempts integer
+  next_attempt_at dateTime
+  published_at dateTime
+  created_at dateTime
+}
+
+Table finance_service.inbox_events {
+  id char [pk]
+  source_service string
+  source_event_id string
+  event_type string
+  aggregate_id string
+  status string
+  received_at dateTime
+  processed_at dateTime
+  failure_reason string
+  payload_hash char
+}
+
+Table finance_service.finance_audit_logs {
+  id char [pk]
+  actor_user_id string
+  actor_service string
+  action string
+  subject_type string
+  subject_id string
+  result string
+  before_state json
+  after_state json
+  reason_code string
+  correlation_id string
+  ip_hash char
+  created_at dateTime
+}
+
+Ref: finance_service.fee_policy_versions.group_id > finance_service.fee_policy_groups.id
+Ref: finance_service.fee_policy_targets.version_id > finance_service.fee_policy_versions.id
+Ref: finance_service.payment_intents.finance_checkout_id > finance_service.finance_checkouts.id
+Ref: finance_service.payment_allocations.finance_checkout_id > finance_service.finance_checkouts.id
+Ref: finance_service.payment_events.payment_intent_id > finance_service.payment_intents.id
+Ref: finance_service.held_order_funds.payment_allocation_id > finance_service.payment_allocations.id
+Ref: finance_service.spay_movements.spay_account_id > finance_service.spay_accounts.id
+Ref: finance_service.refund_transactions.payment_allocation_id > finance_service.payment_allocations.id
+Ref: finance_service.refund_transactions.payment_intent_id > finance_service.payment_intents.id
+Ref: finance_service.refund_transactions.customer_spay_account_id > finance_service.spay_accounts.id
+Ref: finance_service.withdrawal_requests.spay_account_id > finance_service.spay_accounts.id
+Ref: finance_service.withdrawal_requests.bank_destination_id > finance_service.bank_destinations.id
+Ref: finance_service.payout_events.withdrawal_request_id > finance_service.withdrawal_requests.id
+Ref: finance_service.ledger_journals.payment_intent_id > finance_service.payment_intents.id
+Ref: finance_service.ledger_journals.refund_transaction_id > finance_service.refund_transactions.id
+Ref: finance_service.ledger_journals.withdrawal_request_id > finance_service.withdrawal_requests.id
+Ref: finance_service.ledger_lines.ledger_journal_id > finance_service.ledger_journals.id
+
+// ============================================================
+// AFTER-SALES-SERVICE (24 tables)
+// ============================================================
+
+Table after_sales_service.warranty_options {
+  id string [pk]
+  org_type enum
+  org_id string
+  slug string
+  status enum
+  latest_version_id string
+  created_at timestamp
+  updated_at timestamp
+}
+
+Table after_sales_service.warranty_option_versions {
+  id string [pk]
+  option_id string
+  version_no unsignedInteger
+  name string
+  duration_days unsignedInteger
+  coverage_text text
+  exclusion_text text
+  published_at dateTime
+  changed_by string
+  created_at timestamp
+  updated_at timestamp
+}
+
+Table after_sales_service.order_warranty_entitlements {
+  id string [pk]
+  source_kind enum
+  order_id string
+  merchant_order_id string
+  order_item_key string
+  customer_id string
+  owner_org_type enum
+  owner_org_id string
+  catalog_ref string
+  warranty_option_version_id string
+  snapshot_name string
+  snapshot_duration_days unsignedInteger
+  snapshot_coverage text
+  snapshot_exclusion text
+  quantity unsignedInteger
+  status enum
+  ordered_at dateTime
+  source_completed_at dateTime
+  starts_at dateTime
+  expires_at dateTime
+  source_event_id string
+  created_at timestamp
+  updated_at timestamp
+  item_title string
+  item_image_url text
+  organization_name string
+  order_number string
+  catalog_snapshot json
+  claimed_quantity unsignedInteger
+}
+
+Table after_sales_service.after_sales_cases {
+  id string [pk]
+  case_number string
+  case_type enum
+  customer_id string
+  owner_org_id string
+  owner_org_type enum
+  source_order_kind enum
+  source_order_id string
+  source_merchant_order_id string
+  entitlement_id string
+  initial_solution enum
+  agreed_solution enum
+  reason_code string
+  description text
+  main_status enum
+  substate enum
+  response_due_at dateTime
+  response_state enum
+  first_meaningful_response_at dateTime
+  overdue_first_detected_at dateTime
+  resolved_at dateTime
+  rejected_at dateTime
+  reject_reason text
+  reported_to_support_at dateTime
+  support_ticket_ref string
+  version unsignedInteger
+  created_at timestamp
+  updated_at timestamp
+}
+
+Table after_sales_service.case_items {
+  id string [pk]
+  case_id string
+  source_item_ref string
+  catalog_snapshot json
+  quantity_requested unsignedInteger
+  quantity_allocated unsignedInteger
+  is_service boolean
+  created_at timestamp
+  updated_at timestamp
+}
+
+Table after_sales_service.case_evidence {
+  id string [pk]
+  case_id string
+  uploaded_by string
+  media_ref string
+  content_type string
+  size_bytes unsignedBigInteger
+  sha256 string
+  visibility enum
+  created_at timestamp
+  updated_at timestamp
+}
+
+Table after_sales_service.case_events {
+  id string [pk]
+  case_id string
+  sequence unsignedInteger
+  event_type string
+  from_state string
+  to_state string
+  actor_kind enum
+  actor_id string
+  reason text
+  data_json json
+  occurred_at dateTime
+  created_at timestamp
+  updated_at timestamp
+}
+
+Table after_sales_service.solution_proposals {
+  id string [pk]
+  case_id string
+  proposal_version unsignedInteger
+  proposal_type enum
+  solution_code enum
+  reason text
+  proposed_by_actor_kind enum
+  proposed_by_id string
+  state enum
+  expires_at dateTime
+  created_at timestamp
+  updated_at timestamp
+}
+
+Table after_sales_service.customer_solution_consents {
+  id string [pk]
+  proposal_id string
+  case_id string
+  customer_id string
+  decision enum
+  reason text
+  decided_at dateTime
+  idempotency_key string
+  created_at timestamp
+  updated_at timestamp
+}
+
+Table after_sales_service.case_resolutions {
+  id string [pk]
+  case_id string
+  solution_code enum
+  agreed_at dateTime
+  agreed_by_customer_at dateTime
+  status enum
+  evidence_ref string
+  created_at timestamp
+  updated_at timestamp
+}
+
+Table after_sales_service.case_external_refs {
+  id string [pk]
+  case_id string
+  resolution_id string
+  target_service enum
+  external_id string
+  purpose enum
+  external_status string
+  last_checked_at dateTime
+  last_event_id string
+  created_at timestamp
+  updated_at timestamp
+  uniq_case_purpose dropUnique
+}
+
+Table after_sales_service.review_submissions {
+  id string [pk]
+  source_kind enum
+  source_order_id string
+  source_merchant_order_id string
+  customer_id string
+  submitted_at dateTime
+  idempotency_key string
+  created_at timestamp
+  updated_at timestamp
+  uniq_cust_source_review dropUnique
+  uniq_review_cust_suborder dropUnique
+}
+
+Table after_sales_service.review_entries {
+  id string [pk]
+  submission_id string
+  source_item_key string
+  target_type enum
+  target_id string
+  rating unsignedTinyInteger
+  text text
+  media_refs json
+  status enum
+  submitted_at dateTime
+  created_at timestamp
+  updated_at timestamp
+  owner_org_id string
+}
+
+Table after_sales_service.review_replies {
+  id string [pk]
+  review_entry_id string
+  owner_org_id string
+  text text
+  replied_by string
+  created_at timestamp
+  updated_at timestamp
+}
+
+Table after_sales_service.review_moderations {
+  id string [pk]
+  review_entry_id string
+  admin_id string
+  action enum
+  reason text
+  occurred_at dateTime
+  created_at timestamp
+  updated_at timestamp
+}
+
+Table after_sales_service.outbox_events {
+  event_id string [pk]
+  event_type string
+  event_version unsignedInteger
+  aggregate_type string
+  aggregate_id string
+  payload json
+  status enum
+  retry_count unsignedInteger
+  last_error text
+  published_at dateTime
+  created_at timestamp
+  updated_at timestamp
+}
+
+Table after_sales_service.inbox_events {
+  event_id string [pk]
+  source_service string
+  event_type string
+  payload json
+  status enum
+  error_message text
+  processed_at dateTime
+  created_at timestamp
+  updated_at timestamp
+}
+
+Table after_sales_service.idempotency_records {
+  id string [pk]
+  scope_key string
+  payload_hash string
+  response_status unsignedSmallInteger
+  response_headers_json json
+  response_body_json json
+  status string
+  locked_at timestamp
+  created_at timestamp
+  updated_at timestamp
+  generation unsignedInteger
+}
+
+Table after_sales_service.order_item_claim_locks {
+  id string [pk]
+  source_order_id string
+  source_merchant_order_id string
+  source_item_ref string
+  total_ordered_quantity unsignedInteger
+  total_claimed_quantity unsignedInteger
+  version unsignedInteger
+  created_at timestamp
+  updated_at timestamp
+}
+
+Table after_sales_service.case_return_instructions {
+  id uuid [pk]
+  case_id uuid
+  requires_physical_return boolean
+  no_return_reason text
+  recipient_name string
+  recipient_phone string
+  return_address text
+  packaging_instructions text
+  shipping_fee_payer enum
+  shipping_fee_method string
+  reimbursement_instructions text
+  deadline_at dateTime
+  merchant_notes text
+  created_by string
+  created_at timestamp
+  updated_at timestamp
+}
+
+Table after_sales_service.case_return_shipments {
+  id uuid [pk]
+  case_id uuid
+  courier_name string
+  tracking_number string
+  shipped_at dateTime
+  shipping_fee_paid_idr decimal
+  shipping_receipt_ref string
+  fee_payment_proof_ref string
+  customer_notes text
+  shipping_status enum
+  created_by string
+  created_at timestamp
+  updated_at timestamp
+}
+
+Table after_sales_service.case_return_receipts {
+  id uuid [pk]
+  case_id uuid
+  received_at dateTime
+  received_by string
+  quantity_received unsignedInteger
+  package_condition string
+  receipt_proof_ref string
+  receipt_notes text
+  status enum
+  dispute_reason text
+  created_by string
+  created_at timestamp
+  updated_at timestamp
+}
+
+Table after_sales_service.case_return_inspections {
+  id uuid [pk]
+  case_id uuid
+  inspected_at dateTime
+  inspected_by string
+  quantity_inspected unsignedInteger
+  quantity_approved unsignedInteger
+  item_condition string
+  is_sku_matched boolean
+  is_issue_matched boolean
+  is_components_complete boolean
+  inspection_outcome enum
+  inspection_notes text
+  evidence_refs json
+  created_by string
+  created_at timestamp
+  updated_at timestamp
+}
+
+Table after_sales_service.case_shipping_expenses {
+  id uuid [pk]
+  case_id uuid
+  expense_type enum
+  fee_payer enum
+  actual_fee_idr decimal
+  paid_by enum
+  verification_status enum
+  approved_reimbursement_idr decimal
+  reimbursement_status enum
+  receipt_ref string
+  reimbursement_tx_ref string
+  notes text
+  created_at timestamp
+  updated_at timestamp
+}
+
+Ref: after_sales_service.warranty_option_versions.option_id > after_sales_service.warranty_options.id
+Ref: after_sales_service.order_warranty_entitlements.warranty_option_version_id > after_sales_service.warranty_option_versions.id
+Ref: after_sales_service.case_items.case_id > after_sales_service.after_sales_cases.id
+Ref: after_sales_service.case_evidence.case_id > after_sales_service.after_sales_cases.id
+Ref: after_sales_service.case_events.case_id > after_sales_service.after_sales_cases.id
+Ref: after_sales_service.solution_proposals.case_id > after_sales_service.after_sales_cases.id
+Ref: after_sales_service.customer_solution_consents.proposal_id > after_sales_service.solution_proposals.id
+Ref: after_sales_service.customer_solution_consents.case_id > after_sales_service.after_sales_cases.id
+Ref: after_sales_service.case_resolutions.case_id > after_sales_service.after_sales_cases.id
+Ref: after_sales_service.case_external_refs.case_id > after_sales_service.after_sales_cases.id
+Ref: after_sales_service.case_external_refs.resolution_id > after_sales_service.case_resolutions.id
+Ref: after_sales_service.review_entries.submission_id > after_sales_service.review_submissions.id
+Ref: after_sales_service.review_replies.review_entry_id > after_sales_service.review_entries.id
+Ref: after_sales_service.review_moderations.review_entry_id > after_sales_service.review_entries.id
+Ref: after_sales_service.outbox_events.event_id > after_sales_service.case_events.id
+Ref: after_sales_service.inbox_events.event_id > after_sales_service.case_events.id
+Ref: after_sales_service.case_return_instructions.case_id > after_sales_service.after_sales_cases.id
+Ref: after_sales_service.case_return_shipments.case_id > after_sales_service.after_sales_cases.id
+Ref: after_sales_service.case_return_receipts.case_id > after_sales_service.after_sales_cases.id
+Ref: after_sales_service.case_return_inspections.case_id > after_sales_service.after_sales_cases.id
+Ref: after_sales_service.case_shipping_expenses.case_id > after_sales_service.after_sales_cases.id
+
+// ============================================================
+// CHAT-SERVICE (4 tables)
+// ============================================================
+
+Table chat_service.conversations {
+  id uuid [pk]
+  type string
+  last_message_id uuid
+  last_message_at timestamp
+  created_at timestamp
+  updated_at timestamp
+}
+
+Table chat_service.conversation_participants {
+  id uuid [pk]
+  conversation_id uuid
+  user_id string
+  entity_type string
+  entity_id string
+  display_name string
+  avatar_url string
+  unread_count integer
+  last_read_at timestamp
+  is_pinned boolean
+  created_at timestamp
+  updated_at timestamp
+}
+
+Table chat_service.messages {
+  id uuid [pk]
+  conversation_id uuid
+  sender_id string
+  sender_entity_type string
+  client_msg_id string
+  type string
+  body text
+  media_url string
+  context_metadata json
+  status string
+  read_at timestamp
+  created_at timestamp
+  updated_at timestamp
+}
+
+Table chat_service.user_presences {
+  user_id string [pk]
+  is_online boolean
+  active_conversation_id uuid
+  last_seen_at timestamp
+  created_at timestamp
+  updated_at timestamp
+}
+
+Ref: chat_service.conversation_participants.conversation_id > chat_service.conversations.id
+Ref: chat_service.messages.conversation_id > chat_service.conversations.id
+
+// ============================================================
+// AI-DIAGNOSIS-LOCAL (3 tables)
+// ============================================================
+
+Table ai_diagnosis_local.ai_diagnosis_sessions {
+  id varchar [pk]
+  customer_user_id varchar
+  title varchar
+  status varchar
+  created_at datetime
+  updated_at datetime
+}
+
+Table ai_diagnosis_local.ai_diagnosis_messages {
+  id varchar [pk]
+  session_id varchar
+  sender varchar
+  content_text text
+  structured_json json
+  user_feedback varchar
+  created_at datetime
+}
+
+Table ai_diagnosis_local.ai_diagnosis_media {
+  id varchar [pk]
+  session_id varchar
+  message_id varchar
+  media_type varchar
+  mime_type varchar
+  file_path varchar
+  created_at datetime
+}
+
+Ref: ai_diagnosis_local.ai_diagnosis_messages.session_id > ai_diagnosis_local.ai_diagnosis_sessions.id
+Ref: ai_diagnosis_local.ai_diagnosis_media.session_id > ai_diagnosis_local.ai_diagnosis_sessions.id
+Ref: ai_diagnosis_local.ai_diagnosis_media.message_id > ai_diagnosis_local.ai_diagnosis_messages.id
+
+// ============================================================
+// CROSS-SERVICE LOGICAL REFERENCES (UUID / Snapshot References)
+// ============================================================
+// order_barang_service.orders.customer_id -> identity_service.users.id
+// order_barang_service.orders.merchant_org_id -> identity_service.organizations.id
+// order_jasa_service.service_orders.customer_id -> identity_service.users.id
+// order_jasa_service.service_orders.provider_org_id -> identity_service.organizations.id
+// order_jasa_service.worker_assignment_attempts.worker_id -> identity_service.users.id
+// finance_service.payment_intents.customer_id -> identity_service.users.id
+// finance_service.spay_accounts.owner_id -> identity_service.users.id / organizations.id
+// after_sales_service.after_sales_cases.source_order_id -> order_barang_service.orders.id / order_jasa_service.service_orders.id
+// chat_service.conversation_participants.user_id -> identity_service.users.id
+// ai_diagnosis_local.ai_diagnosis_sessions.customer_user_id -> identity_service.users.id

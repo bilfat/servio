@@ -140,14 +140,20 @@ class ProviderServiceOfferingController extends Controller
             );
         }
 
-        return DB::transaction(function () use ($request, $actor, $definition, $config, $duration, $durMin, $durMax) {
+        $rawDisplayName = $request->input('display_name');
+        $displayName = ($rawDisplayName !== null && trim((string) $rawDisplayName) !== '')
+            ? ServiceDefinition::sanitizeDisplayName((string) $rawDisplayName)
+            : $definition->name;
+        $normalizedDisplayName = ServiceDefinition::normalizeCanonicalName($displayName);
+
+        return DB::transaction(function () use ($request, $actor, $definition, $config, $duration, $durMin, $durMax, $displayName, $normalizedDisplayName) {
             $offering = ServiceOffering::create([
                 'id' => (string) Str::uuid(),
                 'provider_organization_id' => $actor->organizationId,
                 'service_definition_id' => $definition->id,
                 'created_by_user_id' => $actor->id,
-                'display_name' => $request->input('display_name'),
-                'normalized_display_name' => mb_strtolower(trim($request->input('display_name'))),
+                'display_name' => $displayName,
+                'normalized_display_name' => $normalizedDisplayName,
                 'description' => $request->input('description'),
                 'included_items' => $request->input('included_items', []),
                 'excluded_items' => $request->input('excluded_items', []),
@@ -244,9 +250,10 @@ class ProviderServiceOfferingController extends Controller
         $before = $offering->toArray();
 
         return DB::transaction(function () use ($request, $offering, $config, $before) {
-            if ($request->has('display_name')) {
-                $offering->display_name = $request->input('display_name');
-                $offering->normalized_display_name = mb_strtolower(trim($request->input('display_name')));
+            if ($request->has('display_name') && trim((string) $request->input('display_name')) !== '') {
+                $sanitizedDisplay = ServiceDefinition::sanitizeDisplayName((string) $request->input('display_name'));
+                $offering->display_name = $sanitizedDisplay;
+                $offering->normalized_display_name = ServiceDefinition::normalizeCanonicalName($sanitizedDisplay);
             }
             if ($request->has('description')) {
                 $offering->description = $request->input('description');

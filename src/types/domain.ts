@@ -2981,6 +2981,7 @@ export interface ApiProductVariant {
   name: string;
   price: number;
   stock: number;
+  soldQty?: number;
   status: ProductLifecycleStatus;
   lockVersion?: number;
   lock_version?: number;
@@ -3016,6 +3017,7 @@ export interface ApiProduct {
   priceDisplay?: string;
   priceRangeFormatted?: string;
   totalStock?: number;
+  totalSold?: number;
   variantCount?: number;
   variants?: ApiProductVariant[];
   lockVersion?: number;

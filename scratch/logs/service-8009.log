@@ -1,2 +1,8 @@
-[Tue Nov 10 05:55:04 2026] 127.0.0.1:52666 [POST] URI: /api/v1/chat/conversations/initiate
-[Tue Nov 10 05:55:05 2026] 127.0.0.1:52667 [POST] URI: /api/v1/chat/conversations/initiate
+[Tue Dec 1 07:51:02 2026] 127.0.0.1:65135 [GET] URI: /api/v1/chat/conversations
+[Tue Dec 1 07:51:07 2026] 127.0.0.1:50635 [GET] URI: /api/v1/chat/conversations
+[Tue Dec 1 07:51:09 2026] 127.0.0.1:59617 [GET] URI: /api/v1/chat/conversations/5cfc3ff9-4c61-45a2-a3ae-c3e148a8def4/messages
+[Tue Dec 1 07:51:10 2026] 127.0.0.1:62485 [GET] URI: /storage/chat-media/chat_20261110_032437_mDpM8ZzZOo.webp
+[Tue Dec 1 08:08:54 2026] 127.0.0.1:62207 [GET] URI: /api/v1/chat/conversations
+[Tue Dec 1 08:08:58 2026] 127.0.0.1:57408 [GET] URI: /api/v1/chat/conversations
+[Tue Dec 1 08:19:50 2026] 127.0.0.1:65099 [GET] URI: /api/v1/chat/conversations
+[Tue Dec 1 08:19:50 2026] 127.0.0.1:65102 [GET] URI: /api/v1/chat/conversations

@@ -344,6 +344,8 @@ export function ServiceOrderDetailLayout({
       completedAt: (order as any).completedAt || order.updatedAt,
       businessOrgId: order.providerId || "prov-surya-teknik",
       businessName: order.providerName || "Penyedia Jasa",
+      workerId: order.assignment?.workerId || order.diagnosis?.workerId || null,
+      workerName: order.assignment?.workerName || order.diagnosis?.workerName || null,
       items: [
         {
           orderItemId: order.id,

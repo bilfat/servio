@@ -581,12 +581,49 @@ class ServiceCatalogController extends Controller
             $query->where('subcategory_id', $subcatId);
         }
         if ($search = $request->query('search')) {
-            $query->where('name', 'like', "%{$search}%");
+            $normSearch = ServiceDefinition::normalizeCanonicalName((string) $search);
+            $query->where(function ($q) use ($search, $normSearch) {
+                $q->where('name', 'like', "%{$search}%")
+                    ->orWhere('normalized_name', 'like', "%{$normSearch}%");
+            });
         }
 
         $items = $query->orderBy('name')->get();
 
         return ApiResponse::success($items, 'SERVICE_DEFINITIONS_OK');
+    }
+
+    /**
+     * P04B: Check global availability of a canonical master service name (case & whitespace insensitive)
+     */
+    public function checkAvailability(Request $request): JsonResponse
+    {
+        $rawName = (string) $request->query('name', '');
+        $excludeId = $request->query('exclude_id') ? (string) $request->query('exclude_id') : null;
+        $normalized = ServiceDefinition::normalizeCanonicalName($rawName);
+
+        if ($normalized === '') {
+            return ApiResponse::success([
+                'available' => false,
+                'normalized_name' => '',
+                'conflict' => null,
+            ], 'SERVICE_DEFINITION_AVAILABILITY_OK');
+        }
+
+        $conflict = ServiceDefinition::findGlobalDuplicate($rawName, $excludeId);
+
+        return ApiResponse::success([
+            'available' => $conflict === null,
+            'normalized_name' => $normalized,
+            'conflict' => $conflict ? [
+                'id' => $conflict->id,
+                'name' => $conflict->name,
+                'normalized_name' => $conflict->normalized_name,
+                'category_id' => $conflict->category_id,
+                'subcategory_id' => $conflict->subcategory_id,
+                'status' => $conflict->status,
+            ] : null,
+        ], 'SERVICE_DEFINITION_AVAILABILITY_OK');
     }
 
     /**

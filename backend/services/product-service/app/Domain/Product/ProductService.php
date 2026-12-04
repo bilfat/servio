@@ -10,6 +10,7 @@ use App\Models\ProductCategoryAssignment;
 use App\Models\ProductMedia;
 use App\Models\ProductOutboxEvent;
 use App\Models\ProductStockAdjustment;
+use App\Models\ProductStockBatch;
 use App\Models\ProductVariant;
 use App\Support\AuthenticatedActor;
 use Illuminate\Http\UploadedFile;
@@ -608,6 +609,11 @@ class ProductService
         $paginator = $query->orderBy('updated_at', 'desc')->paginate($limit);
 
         $tax = $this->getTaxonomyMap();
+        $soldByProduct = ProductStockBatch::where('merchant_organization_id', $actor->organizationId)
+            ->select('product_id', DB::raw('COALESCE(SUM(sold_qty), 0) as total_sold'))
+            ->groupBy('product_id')
+            ->pluck('total_sold', 'product_id');
+
         $items = [];
         foreach ($paginator->items() as $p) {
             $primary = $p->media->first();
@@ -615,6 +621,7 @@ class ProductService
             $minPrice = $variants->isNotEmpty() ? (int) $variants->min('price_idr') : 0;
             $maxPrice = $variants->isNotEmpty() ? (int) $variants->max('price_idr') : 0;
             $totalStock = $variants->isNotEmpty() ? (int) $variants->sum('stock_qty') : 0;
+            $totalSold = (int) ($soldByProduct[$p->id] ?? 0);
 
             $effectiveStatus = $p->deleted_at !== null ? 'ARCHIVED' : $p->status;
 
@@ -635,6 +642,7 @@ class ProductService
                 'max_price' => $maxPrice,
                 'price_idr' => $minPrice,
                 'total_stock' => $totalStock,
+                'total_sold' => $totalSold,
                 'lock_version' => $p->lock_version,
                 'primary_image_url' => $primary?->getUrl(),
                 'warranty_policy' => $p->warranty_policy,
@@ -696,6 +704,11 @@ class ProductService
             }
         }
 
+        $soldByVariant = ProductStockBatch::where('product_id', $prod->id)
+            ->select('variant_id', DB::raw('COALESCE(SUM(sold_qty), 0) as sold_qty'))
+            ->groupBy('variant_id')
+            ->pluck('sold_qty', 'variant_id');
+
         foreach ($prod->variants as $v) {
             $variants[] = [
                 'id' => $v->id,
@@ -703,6 +716,7 @@ class ProductService
                 'display_name' => $v->display_name ?: implode(' / ', array_values($v->attributes_json ?? [])),
                 'price_idr' => $v->price_idr,
                 'stock_qty' => $v->stock_qty,
+                'sold_qty' => (int) ($soldByVariant[$v->id] ?? 0),
                 'status' => $v->status,
                 'lock_version' => $v->lock_version,
                 'media' => $variantMediaMap[$v->id] ?? [],
@@ -880,16 +894,37 @@ class ProductService
                     ]);
 
                     if ($stock > 0) {
+                        $batchCode = ProductStockBatch::generateUniqueCode($actor->organizationId, 'AWAL');
+                        $batch = ProductStockBatch::create([
+                            'id' => (string) Str::uuid(),
+                            'merchant_organization_id' => $actor->organizationId,
+                            'product_id' => $productId,
+                            'variant_id' => $variantId,
+                            'batch_code' => $batchCode,
+                            'normalized_batch_code' => ProductStockBatch::normalizeBatchCode($batchCode),
+                            'received_at' => now(),
+                            'initial_qty' => $stock,
+                            'sold_qty' => 0,
+                            'adjusted_out_qty' => 0,
+                            'remaining_qty' => $stock,
+                            'supplier_name' => 'Stok Awal Katalog',
+                            'status' => $stock <= 5 ? 'LOW' : 'AVAILABLE',
+                            'created_by_user_id' => $actor->id,
+                        ]);
+
                         ProductStockAdjustment::create([
                             'id' => (string) Str::uuid(),
                             'product_id' => $productId,
                             'variant_id' => $variantId,
+                            'batch_id' => $batch->id,
+                            'batch_code' => $batch->batch_code,
                             'actor_user_id' => $actor->id,
                             'actor_org_id' => $actor->organizationId,
                             'before_qty' => 0,
                             'delta_qty' => $stock,
                             'after_qty' => $stock,
                             'reason_code' => 'INITIAL_STOCK',
+                            'note' => "Stok awal varian dengan batch {$batch->batch_code}",
                             'occurred_at' => now(),
                         ]);
                     }
@@ -1263,16 +1298,37 @@ class ProductService
             ]);
 
             if ($stock > 0) {
+                $batchCode = ProductStockBatch::generateUniqueCode($actor->organizationId, 'AWAL');
+                $batch = ProductStockBatch::create([
+                    'id' => (string) Str::uuid(),
+                    'merchant_organization_id' => $actor->organizationId,
+                    'product_id' => $product->id,
+                    'variant_id' => $variantId,
+                    'batch_code' => $batchCode,
+                    'normalized_batch_code' => ProductStockBatch::normalizeBatchCode($batchCode),
+                    'received_at' => now(),
+                    'initial_qty' => $stock,
+                    'sold_qty' => 0,
+                    'adjusted_out_qty' => 0,
+                    'remaining_qty' => $stock,
+                    'supplier_name' => 'Stok Awal Varian',
+                    'status' => $stock <= 5 ? 'LOW' : 'AVAILABLE',
+                    'created_by_user_id' => $actor->id,
+                ]);
+
                 ProductStockAdjustment::create([
                     'id' => (string) Str::uuid(),
                     'product_id' => $product->id,
                     'variant_id' => $variantId,
+                    'batch_id' => $batch->id,
+                    'batch_code' => $batch->batch_code,
                     'actor_user_id' => $actor->id,
                     'actor_org_id' => $actor->organizationId,
                     'before_qty' => 0,
                     'delta_qty' => $stock,
                     'after_qty' => $stock,
                     'reason_code' => 'INITIAL_STOCK',
+                    'note' => "Stok awal varian dengan batch {$batch->batch_code}",
                     'occurred_at' => now(),
                 ]);
             }

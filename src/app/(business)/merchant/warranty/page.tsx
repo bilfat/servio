@@ -32,11 +32,8 @@ import { useAfterSales } from "@/features/afterSales/useAfterSales";
 import { useActiveRole } from "@/context/RoleContext";
 import { WarrantyPresetManager } from "@/components/features/afterSales/WarrantyPresetManager";
 import { AfterSalesCase, AfterSalesSolutionType } from "@/types/afterSales";
-import {
-  afterSalesApi,
-  ReviewEntryDto,
-  BusinessReviewSummary,
-} from "@/lib/afterSalesApi";
+import { afterSalesApi, ReviewEntryDto, BusinessReviewSummary } from "@/lib/afterSalesApi";
+import { DataTable, DataTableColumn } from "@/components/ui/DataTable";
 
 type MerchantTab = "summary" | "settings" | "refunds" | "returns" | "reviews";
 
@@ -997,7 +994,7 @@ function MerchantAfterSalesContent() {
             }`}
           >
             <Bank size={15} weight={activeTab === "refunds" ? "fill" : "bold"} />
-            <span>Refund</span>
+            <span>Pengembalian Dana</span>
             {merchantRefunds.length > 0 && (
               <span className="ml-1 px-1.5 py-0.2 rounded-full text-[10px] bg-rose-100 text-rose-700 font-bold">
                 {merchantRefunds.length}
@@ -1263,15 +1260,113 @@ function MerchantAfterSalesContent() {
               ))}
             </div>
 
-            {filteredRefunds.length === 0 ? (
-              <div className="p-8 text-center bg-white rounded-2xl border border-slate-200/80 text-xs text-slate-500">
-                Belum ada permohonan refund barang yang sesuai dengan filter ini.
-              </div>
-            ) : (
-              <div className="space-y-3">
-                {filteredRefunds.map((c) => renderCaseCard(c, true))}
-              </div>
-            )}
+            <DataTable<AfterSalesCase>
+              data={filteredRefunds}
+              rowKey={(c) => c.id}
+              emptyTitle="Belum Ada Pengajuan Pengembalian Dana"
+              emptyDescription="Belum ada permohonan pengembalian dana barang yang sesuai dengan filter ini."
+              onRowClick={(c) => setViewingDetailCase(c)}
+              columns={[
+                {
+                  key: "case",
+                  header: "No. Kasus & Pesanan",
+                  render: (c) => (
+                    <div>
+                      <p className="font-mono font-bold text-xs text-slate-900">#{c.caseNumber}</p>
+                      <p className="font-mono text-[10px] text-slate-500">Order #{c.sourceOrderNumber || "-"}</p>
+                    </div>
+                  ),
+                },
+                {
+                  key: "item",
+                  header: "Produk & Pembeli",
+                  render: (c) => (
+                    <div className="min-w-[180px] max-w-[240px]">
+                      <p className="font-bold text-xs text-slate-900 line-clamp-1">{c.itemTitle}</p>
+                      <p className="text-[11px] text-slate-500">{c.customerName || "Pembeli"}</p>
+                    </div>
+                  ),
+                },
+                {
+                  key: "reason",
+                  header: "Alasan",
+                  render: (c) => <p className="text-xs text-slate-600 line-clamp-2 max-w-xs">{c.issueReason || c.issueDescription || "-"}</p>,
+                },
+                {
+                  key: "status",
+                  header: "Status",
+                  align: "center",
+                  render: (c) => {
+                    const isOverdue = c.slaDeadlineAt && new Date(c.slaDeadlineAt).getTime() < Date.now() && ["SUBMITTED", "UNDER_REVIEW"].includes(c.mainStatus);
+                    const tone =
+                      c.mainStatus === "COMPLETED"
+                        ? "bg-emerald-50 text-emerald-700 border-emerald-200"
+                        : c.mainStatus === "REJECTED"
+                        ? "bg-rose-50 text-rose-700 border-rose-200"
+                        : isOverdue
+                        ? "bg-amber-50 text-amber-800 border-amber-300"
+                        : "bg-sky-50 text-[#0F4C81] border-sky-200";
+                    return (
+                      <span className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-[10px] font-bold border ${tone}`}>
+                        {isOverdue ? "Lewat Batas Waktu" : c.mainStatus}
+                      </span>
+                    );
+                  },
+                },
+                {
+                  key: "actions",
+                  header: "Aksi",
+                  align: "right",
+                  render: (c) => (
+                    <div className="inline-flex items-center justify-end gap-1.5 whitespace-nowrap" onClick={(e) => e.stopPropagation()}>
+                      {(c.mainStatus === "SUBMITTED" || c.mainStatus === "UNDER_REVIEW") && (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setApprovingCase(c);
+                              setChosenApprovalSolution("REFUND");
+                              setRequiresPhysicalReturn(false);
+                              setNoReturnReason("Pengembalian dana disetujui tanpa pengiriman fisik kembali.");
+                            }}
+                            className="h-7 px-2.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-[11px] font-bold cursor-pointer"
+                          >
+                            Setujui
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setRejectingCase(c)}
+                            className="h-7 px-2 rounded-lg border border-rose-200 text-rose-700 hover:bg-rose-50 text-[11px] font-bold cursor-pointer"
+                          >
+                            Tolak
+                          </button>
+                        </>
+                      )}
+                      {c.mainStatus === "IN_RESOLUTION" && c.chosenSolution === "REFUND" && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setCompletingCase(c);
+                            setCompletionEvidenceRef("");
+                          }}
+                          className="h-7 px-2.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold cursor-pointer"
+                        >
+                          Selesaikan
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => setViewingDetailCase(c)}
+                        className="h-7 px-2.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-[11px] font-bold cursor-pointer inline-flex items-center gap-1"
+                      >
+                        <Eye size={12} weight="bold" />
+                        <span>Detail</span>
+                      </button>
+                    </div>
+                  ),
+                },
+              ] as DataTableColumn<AfterSalesCase>[]}
+            />
           </div>
         )}
 
@@ -1336,15 +1431,175 @@ function MerchantAfterSalesContent() {
               ))}
             </div>
 
-            {filteredReturns.length === 0 ? (
-              <div className="p-8 text-center bg-white rounded-2xl border border-slate-200/80 text-xs text-slate-500">
-                Belum ada permintaan retur barang yang sesuai dengan filter ini.
-              </div>
-            ) : (
-              <div className="space-y-3">
-                {filteredReturns.map((c) => renderCaseCard(c, false))}
-              </div>
-            )}
+            <DataTable<AfterSalesCase>
+              data={filteredReturns}
+              rowKey={(c) => c.id}
+              emptyTitle="Belum Ada Permintaan Retur Barang"
+              emptyDescription="Belum ada permintaan retur barang yang sesuai dengan filter ini."
+              onRowClick={(c) => setViewingDetailCase(c)}
+              columns={[
+                {
+                  key: "case",
+                  header: "No. Kasus & Pesanan",
+                  render: (c) => (
+                    <div>
+                      <p className="font-mono font-bold text-xs text-slate-900">#{c.caseNumber}</p>
+                      <p className="font-mono text-[10px] text-slate-500">Order #{c.sourceOrderNumber || "-"}</p>
+                    </div>
+                  ),
+                },
+                {
+                  key: "item",
+                  header: "Produk & Pembeli",
+                  render: (c) => (
+                    <div className="min-w-[180px] max-w-[240px]">
+                      <p className="font-bold text-xs text-slate-900 line-clamp-1">{c.itemTitle}</p>
+                      <p className="text-[11px] text-slate-500">{c.customerName || "Pembeli"}</p>
+                    </div>
+                  ),
+                },
+                {
+                  key: "logistics",
+                  header: "Resi & QC Fisik",
+                  render: (c) => (
+                    <div className="text-[11px] space-y-0.5">
+                      <p className="font-mono text-slate-700">
+                        Resi: {c.returnShipping?.trackingNumber || "Menunggu kirim"}
+                      </p>
+                      <p className="text-slate-500">
+                        {c.returnShipping?.inspectedByMerchant
+                          ? "Sudah diperiksa fisik"
+                          : c.returnShipping?.receivedByMerchant
+                          ? "Paket diterima toko"
+                          : "Belum tiba di toko"}
+                      </p>
+                    </div>
+                  ),
+                },
+                {
+                  key: "status",
+                  header: "Status",
+                  align: "center",
+                  render: (c) => {
+                    const isOverdue = c.slaDeadlineAt && new Date(c.slaDeadlineAt).getTime() < Date.now() && ["SUBMITTED", "UNDER_REVIEW"].includes(c.mainStatus);
+                    const tone =
+                      c.mainStatus === "COMPLETED"
+                        ? "bg-emerald-50 text-emerald-700 border-emerald-200"
+                        : c.mainStatus === "REJECTED"
+                        ? "bg-rose-50 text-rose-700 border-rose-200"
+                        : isOverdue
+                        ? "bg-amber-50 text-amber-800 border-amber-300"
+                        : "bg-blue-50 text-blue-700 border-blue-200";
+                    return (
+                      <span className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-[10px] font-bold border ${tone}`}>
+                        {isOverdue ? "Lewat Batas Waktu" : c.mainStatus}
+                      </span>
+                    );
+                  },
+                },
+                {
+                  key: "actions",
+                  header: "Aksi",
+                  align: "right",
+                  render: (c) => (
+                    <div className="inline-flex items-center justify-end gap-1.5 whitespace-nowrap" onClick={(e) => e.stopPropagation()}>
+                      {(c.mainStatus === "SUBMITTED" || c.mainStatus === "UNDER_REVIEW") && (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setApprovingCase(c);
+                              setChosenApprovalSolution("REPLACEMENT");
+                              setRequiresPhysicalReturn(true);
+                              setNoReturnReason("");
+                            }}
+                            className="h-7 px-2.5 rounded-lg bg-[#0F4C81] hover:bg-[#0B3B63] text-white text-[11px] font-bold cursor-pointer"
+                          >
+                            Setujui Retur
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setRejectingCase(c)}
+                            className="h-7 px-2 rounded-lg border border-rose-200 text-rose-700 hover:bg-rose-50 text-[11px] font-bold cursor-pointer"
+                          >
+                            Tolak
+                          </button>
+                        </>
+                      )}
+                      {c.mainStatus === "AWAITING_RETURN" && c.returnShipping?.trackingNumber && !c.returnShipping.receivedByMerchant && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setReceivingCase(c);
+                            setReceiptQuantity(c.affectedQuantity || 1);
+                            setReceiptPackageCondition("BAIK_TERSEGEL");
+                            setReceiptStaffName("Staf Gudang Toko");
+                            setReceiptNotes("");
+                          }}
+                          className="h-7 px-2.5 rounded-lg bg-blue-600 text-white text-[11px] font-bold cursor-pointer"
+                        >
+                          Terima Paket
+                        </button>
+                      )}
+                      {c.mainStatus === "AWAITING_RETURN" && c.returnShipping?.receivedByMerchant && !c.returnShipping.inspectedByMerchant && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setInspectingCase(c);
+                            setInspectPackageIntact(true);
+                            setInspectSealIntact(true);
+                            setInspectSerialMatched(true);
+                            setInspectionResultPass(true);
+                            setInspectionNotes("");
+                          }}
+                          className="h-7 px-2.5 rounded-lg bg-indigo-600 text-white text-[11px] font-bold cursor-pointer"
+                        >
+                          Periksa Fisik
+                        </button>
+                      )}
+                      {c.mainStatus === "IN_RESOLUTION" &&
+                        c.chosenSolution === "REPLACEMENT" &&
+                        (!c.replacementShipment || c.replacementShipment.shippingStatus === "PREPARING") && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setShippingReplacementCase(c);
+                              setShippingMethod("GOSEND");
+                              setGojekTrackingUrl("https://gjk.id/track/srv-rep-" + c.caseNumber.toLowerCase());
+                              setDriverName("Driver Pengiriman");
+                              setDriverPhone("0812-3456-7890");
+                              setShippingNotes(`Penggantian unit baru untuk pesanan #${c.sourceOrderNumber}`);
+                            }}
+                            className="h-7 px-2.5 rounded-lg bg-blue-600 text-white text-[11px] font-bold cursor-pointer"
+                          >
+                            Kirim Unit Baru
+                          </button>
+                        )}
+                      {c.mainStatus === "IN_RESOLUTION" && c.chosenSolution === "REPLACEMENT" && c.replacementShipment?.shippingStatus === "SHIPPED" && (
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            await merchantCompleteCase(c.id, "MERCHANT_CONFIRMED_DELIVERED");
+                            setToastMsg(`Penggantian unit baru untuk #${c.caseNumber} telah diselesaikan.`);
+                          }}
+                          className="h-7 px-2.5 rounded-lg bg-emerald-600 text-white text-[11px] font-bold cursor-pointer"
+                        >
+                          Selesai
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => setViewingDetailCase(c)}
+                        className="h-7 px-2.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-[11px] font-bold cursor-pointer inline-flex items-center gap-1"
+                      >
+                        <Eye size={12} weight="bold" />
+                        <span>Detail</span>
+                      </button>
+                    </div>
+                  ),
+                },
+              ] as DataTableColumn<AfterSalesCase>[]}
+            />
           </div>
         )}
 

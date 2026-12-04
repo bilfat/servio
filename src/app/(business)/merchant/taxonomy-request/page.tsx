@@ -6,6 +6,7 @@ import { useActiveRole } from "@/context/RoleContext";
 import { PageHeader } from "@/components/layout/PageHeader";
 import { Button } from "@/components/ui/Button";
 import { Badge } from "@/components/ui/Badge";
+import { DataTable, DataTableColumn } from "@/components/ui/DataTable";
 import { Modal } from "@/components/ui/Modal";
 import {
   TreeStructure,
@@ -330,95 +331,73 @@ export default function MerchantTaxonomyRequestPage() {
             </button>
           </div>
 
-          <div className="space-y-3">
-            {loading ? (
-              <p className="text-center py-8 text-slate-400 font-semibold">Memuat riwayat usulan...</p>
-            ) : myRequests.length === 0 ? (
-              <div className="text-center py-12 text-slate-400 space-y-2">
-                <TreeStructure size={36} className="mx-auto text-slate-300" />
-                <p className="font-semibold text-slate-600">Belum Ada Pengajuan Kategori</p>
-                <p className="text-[11px]">
-                  Gunakan formulir di sebelah kiri untuk mengusulkan kategori atau subkategori produk suku cadang baru.
-                </p>
-              </div>
-            ) : (
-              myRequests.map((req) => (
-                <div
-                  key={req.id}
-                  className="p-4 rounded-2xl border border-slate-200/70 hover:border-slate-300 transition space-y-2"
-                >
-                  <div className="flex items-start justify-between gap-2">
-                    <div>
-                      <div className="flex items-center gap-2">
-                        <span className="font-bold text-sm text-slate-900">{req.suggested_name}</span>
-                        <span className="px-1.5 py-0.2 rounded bg-slate-100 font-mono text-[10px] text-slate-600 font-bold">
-                          {req.request_type}
-                        </span>
-                      </div>
-                      <p className="font-mono text-[10px] text-[#0F4C81]">{req.request_number}</p>
-                    </div>
-                    <div>
-                      {req.status === "NEW" && <Badge variant="warning" size="sm">Menunggu Review</Badge>}
-                      {req.status === "PROCESSING" && <Badge variant="neutral" size="sm">Sedang Diproses</Badge>}
-                      {req.status === "APPROVED" && <Badge variant="success" size="sm">Disetujui (Terjadwal)</Badge>}
-                      {req.status === "FULFILLED" && <Badge variant="primary" size="sm">Sudah Aktif di Sistem</Badge>}
-                      {req.status === "REJECTED" && <Badge variant="danger" size="sm">Ditolak</Badge>}
-                    </div>
+          <DataTable<ApiCategorySuggestion>
+            data={myRequests}
+            rowKey={(req) => req.id}
+            isLoading={loading}
+            emptyTitle="Belum Ada Pengajuan Kategori"
+            emptyDescription="Gunakan formulir di sebelah kiri untuk mengusulkan kategori atau subkategori produk baru."
+            columns={[
+              {
+                key: "req",
+                header: "Nama Usulan & Nomor",
+                render: (req) => (
+                  <div>
+                    <p className="font-bold text-xs text-slate-900">{req.suggested_name}</p>
+                    <p className="font-mono text-[10px] text-[#0F4C81]">{req.request_number}</p>
                   </div>
-
-                  <p className="text-slate-600 text-xs bg-slate-50 p-2.5 rounded-xl border border-slate-100">
-                    <span className="font-semibold text-slate-700">Alasan: </span>{req.reason}
-                  </p>
-
-                  {/* Review / Schedule Notes from Admin */}
-                  {req.review_reason && (
-                    <div
-                      className={`p-3 rounded-xl border text-[11px] space-y-1 ${
-                        req.status === "APPROVED"
-                          ? "bg-emerald-50 border-emerald-300 text-emerald-900"
-                          : req.status === "FULFILLED"
-                          ? "bg-sky-50 border-sky-300 text-sky-900"
-                          : req.status === "REJECTED"
-                          ? "bg-rose-50 border-rose-300 text-rose-900"
-                          : "bg-blue-50 border-blue-200 text-blue-900"
-                      }`}
-                    >
-                      <div className="font-bold flex items-center gap-1.5">
-                        {req.status === "APPROVED" && <span>📅 Keterangan Jadwal Penambahan ke Sistem:</span>}
-                        {req.status === "FULFILLED" && <span>✅ Keterangan Penerbitan Sistem:</span>}
-                        {req.status === "REJECTED" && <span>⚠️ Alasan Penolakan:</span>}
-                        {req.status === "PROCESSING" && <span>ℹ️ Catatan Review Admin:</span>}
-                      </div>
-                      <p>{req.review_reason}</p>
-                      {req.status === "APPROVED" && (
-                        <p className="text-[10px] text-emerald-700 italic border-t border-emerald-200/80 pt-1 mt-1">
-                          * Subkategori belum dapat dipilih di form produk sampai tim Admin selesai mengaktifkannya di sistem.
-                        </p>
-                      )}
-                    </div>
-                  )}
-
-                  {req.status === "FULFILLED" && (
-                    <div className="flex justify-end pt-1">
-                      <Link
-                        href="/merchant/products"
-                        className="inline-flex items-center gap-1 px-3 py-1.5 bg-[#0F4C81] text-white rounded-xl text-xs font-bold hover:bg-[#0c3d68] transition"
-                      >
-                        <span>+ Tambah Produk dengan Kategori Ini</span>
-                      </Link>
-                    </div>
-                  )}
-
-                  <div className="flex items-center justify-between text-[11px] text-slate-400 pt-1">
-                    <span>Diajukan pada {new Date(req.created_at).toLocaleDateString("id-ID")}</span>
-                    {req.reviewed_at && (
-                      <span>Ditinjau pada {new Date(req.reviewed_at).toLocaleDateString("id-ID")}</span>
+                ),
+              },
+              {
+                key: "type",
+                header: "Jenis",
+                align: "center",
+                render: (req) => (
+                  <span className="px-2 py-0.5 rounded bg-slate-100 text-[10px] font-bold text-slate-700">
+                    {req.request_type === "SUBCATEGORY" ? "Subkategori" : "Kategori"}
+                  </span>
+                ),
+              },
+              {
+                key: "reason",
+                header: "Alasan & Catatan",
+                render: (req) => (
+                  <div className="max-w-xs space-y-0.5">
+                    <p className="text-xs text-slate-700 line-clamp-2">{req.reason}</p>
+                    {req.review_reason && (
+                      <p className="text-[10px] text-[#0F4C81] font-medium line-clamp-1">
+                        Catatan Admin: {req.review_reason}
+                      </p>
                     )}
                   </div>
-                </div>
-              ))
-            )}
-          </div>
+                ),
+              },
+              {
+                key: "status",
+                header: "Status",
+                align: "center",
+                render: (req) => (
+                  <>
+                    {req.status === "NEW" && <Badge variant="warning" size="sm">Menunggu Review</Badge>}
+                    {req.status === "PROCESSING" && <Badge variant="neutral" size="sm">Diproses</Badge>}
+                    {req.status === "APPROVED" && <Badge variant="success" size="sm">Disetujui</Badge>}
+                    {req.status === "FULFILLED" && <Badge variant="primary" size="sm">Aktif di Sistem</Badge>}
+                    {req.status === "REJECTED" && <Badge variant="danger" size="sm">Ditolak</Badge>}
+                  </>
+                ),
+              },
+              {
+                key: "date",
+                header: "Tanggal",
+                align: "right",
+                render: (req) => (
+                  <span className="text-xs text-slate-600 whitespace-nowrap">
+                    {new Date(req.created_at).toLocaleDateString("id-ID")}
+                  </span>
+                ),
+              },
+            ] as DataTableColumn<ApiCategorySuggestion>[]}
+          />
         </div>
       </div>
 

@@ -1906,6 +1906,8 @@ function LegacyCustomerServiceOrderDetail({ rawParamId }: { rawParamId: string }
           completedAt: order.updatedAt || order.createdAt,
           businessOrgId: order.providerId || "usr-prov-001",
           businessName: order.providerName || "Penyedia Jasa Mitra",
+          workerId: (order as any).workerId || (order as any).assignment?.workerId || null,
+          workerName: (order as any).workerName || (order as any).assignment?.workerName || null,
           items: [
             {
               orderItemId: String(order.id || rawParamId),

@@ -313,6 +313,14 @@ class HttpOrderEligibilityVerifier implements OrderEligibilityVerifierInterface
                 : (isset($data['customer']['name'])
                     ? (string) $data['customer']['name']
                     : null);
+            $workerId = $data['worker_id']
+                ?? $data['execution']['worker_id']
+                ?? $data['booking']['active_assignment']['worker_id']
+                ?? $data['booking']['active_assignment']['attempt']['worker_id']
+                ?? null;
+            $workerName = $data['worker_name']
+                ?? $data['booking']['active_assignment']['attempt']['worker_name']
+                ?? null;
 
             return new OrderEligibilityDto(
                 isValid: true,
@@ -325,7 +333,9 @@ class HttpOrderEligibilityVerifier implements OrderEligibilityVerifierInterface
                 isEligibleForAfterSales: $isEligible,
                 items: $parsedItems,
                 orderedAt: $orderedAt,
-                customerDisplayName: $customerDisplayName
+                customerDisplayName: $customerDisplayName,
+                workerId: $workerId ? (string) $workerId : null,
+                workerName: $workerName ? (string) $workerName : null
             );
         } catch (Throwable $e) {
             Log::error("HttpOrderEligibilityVerifier service exception: " . $e->getMessage());

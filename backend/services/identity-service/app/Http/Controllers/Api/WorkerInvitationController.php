@@ -3,6 +3,7 @@
 namespace App\Http\Controllers\Api;
 
 use App\Http\Controllers\Controller;
+use App\Models\AuthSession;
 use App\Models\Invitation;
 use App\Models\Membership;
 use App\Models\Organization;
@@ -16,6 +17,7 @@ use App\Services\IdempotencyService;
 use App\Services\OutboxService;
 use App\Support\ApiResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\DB;
@@ -44,45 +46,7 @@ class WorkerInvitationController extends Controller
             ->where('kind', 'WORKER')
             ->with(['user.profile', 'organization.profile'])
             ->get()
-            ->map(function ($m) {
-                $profile = $m->user?->profile;
-                $empId = $profile?->employee_id;
-                if (empty($empId)) {
-                    $empId = $this->generateWorkerEmployeeId(
-                        $m->organization_id, 
-                        $profile?->display_name ?? $m->user?->name ?? 'Teknisi'
-                    );
-                    if ($profile) {
-                        $profile->employee_id = $empId;
-                        $profile->save();
-                    }
-                }
-
-                return [
-                    'id' => $m->id,
-                    'workerId' => $m->id,
-                    'membership_id' => $m->id,
-                    'userId' => $m->user_id,
-                    'user_id' => $m->user_id,
-                    'name' => $profile?->display_name ?? 'Teknisi',
-                    'fullName' => $profile?->display_name ?? 'Teknisi',
-                    'display_name' => $profile?->display_name ?? 'Teknisi',
-                    'employeeId' => $empId,
-                    'employee_id' => $empId,
-                    'workerCode' => $empId,
-                    'email' => $m->user?->email,
-                    'phone' => $m->user?->phone_e164,
-                    'avatar' => $profile?->photo_path,
-                    'avatarUrl' => $profile?->photo_path,
-                    'avatar_url' => $profile?->photo_path,
-                    'photo' => $profile?->photo_path,
-                    'photo_url' => $profile?->photo_path,
-                    'status' => $m->status,
-                    'active' => $m->status === 'ACTIVE',
-                    'role' => 'WORKER_TECHNICIAN',
-                    'started_at' => $m->started_at?->toIso8601String(),
-                ];
-            });
+            ->map(fn (Membership $m) => $this->formatWorkerPayload($m));
 
         return ApiResponse::success(['items' => $workers, 'workers' => $workers, 'has_more' => false], 'IDENTITY_WORKERS_LIST', 200);
     }
@@ -98,7 +62,9 @@ class WorkerInvitationController extends Controller
             ->where('status', 'ACTIVE')
             ->first();
 
-        $worker = Membership::where('id', $membershipId)
+        $worker = Membership::where(function ($q) use ($membershipId) {
+                $q->where('id', $membershipId)->orWhere('user_id', $membershipId);
+            })
             ->where('organization_id', $providerMembership?->organization_id)
             ->where('kind', 'WORKER')
             ->with(['user.profile', 'organization.profile'])
@@ -108,11 +74,24 @@ class WorkerInvitationController extends Controller
             return ApiResponse::error('IDENTITY_RESOURCE_NOT_FOUND', 'Teknisi tidak ditemukan pada bengkel Anda.', 404);
         }
 
+        return ApiResponse::success($this->formatWorkerPayload($worker), 'IDENTITY_WORKER_LOADED', 200);
+    }
+
+    /**
+     * Format worker membership response consistently while restoring expired suspensions.
+     */
+    protected function formatWorkerPayload(Membership $worker): array
+    {
+        if ($worker->user && $worker->user->restoreExpiredSuspensionIfApplicable()) {
+            $worker->refresh();
+            $worker->load(['user.profile', 'organization.profile']);
+        }
+
         $profile = $worker->user?->profile;
         $empId = $profile?->employee_id;
         if (empty($empId)) {
             $empId = $this->generateWorkerEmployeeId(
-                $worker->organization_id, 
+                $worker->organization_id,
                 $profile?->display_name ?? $worker->user?->name ?? 'Teknisi'
             );
             if ($profile) {
@@ -121,14 +100,19 @@ class WorkerInvitationController extends Controller
             }
         }
 
-        return ApiResponse::success([
+        $suspendedUntil = $worker->suspended_until ?? $worker->user?->suspended_until;
+        $suspensionReason = $worker->suspension_reason ?? $worker->user?->suspension_reason;
+        $isSuspended = $worker->status === 'SUSPENDED' || ($worker->user?->status === 'SUSPENDED');
+
+        return [
             'id' => $worker->id,
             'workerId' => $worker->id,
             'membership_id' => $worker->id,
-            'user_id' => $worker->user_id,
             'userId' => $worker->user_id,
+            'user_id' => $worker->user_id,
+            'name' => $profile?->display_name ?? 'Teknisi',
             'fullName' => $profile?->display_name ?? 'Teknisi',
-            'display_name' => $profile?->display_name,
+            'display_name' => $profile?->display_name ?? 'Teknisi',
             'employeeId' => $empId,
             'employee_id' => $empId,
             'workerCode' => $empId,
@@ -140,10 +124,13 @@ class WorkerInvitationController extends Controller
             'photo' => $profile?->photo_path,
             'photo_url' => $profile?->photo_path,
             'status' => $worker->status,
-            'active' => $worker->status === 'ACTIVE',
+            'active' => $worker->status === 'ACTIVE' && !$isSuspended,
+            'is_suspended' => $isSuspended,
+            'suspended_until' => $suspendedUntil?->toIso8601String(),
+            'suspension_reason' => $suspensionReason,
             'role' => 'WORKER_TECHNICIAN',
             'started_at' => $worker->started_at?->toIso8601String(),
-        ], 'IDENTITY_WORKER_LOADED', 200);
+        ];
     }
 
     /**
@@ -695,6 +682,187 @@ class WorkerInvitationController extends Controller
                 'status' => 'DEACTIVATED',
             ], 'IDENTITY_WORKER_DEACTIVATED', 200);
         });
+    }
+
+    /**
+     * W09: Suspend Worker Account for a specified duration (manual provider action)
+     */
+    public function suspendWorker(Request $request, string $workerId)
+    {
+        $user = Auth::user();
+        $validated = $request->validate([
+            'duration_days' => 'nullable|integer|min:1|max:365',
+            'suspended_until' => 'nullable|date|after:now',
+            'reason' => 'required|string|min:5|max:500',
+        ]);
+
+        if (empty($validated['duration_days']) && empty($validated['suspended_until'])) {
+            return ApiResponse::error(
+                'IDENTITY_INVALID_SUSPENSION_DURATION',
+                'Tentukan durasi penangguhan (hari) atau tanggal berakhir penangguhan.',
+                422
+            );
+        }
+
+        $providerMembership = $this->resolveOwnerProviderMembership($user->id);
+        if (!$providerMembership) {
+            return ApiResponse::error('IDENTITY_PERMISSION_DENIED', 'Hanya pemilik bengkel yang dapat menangguhkan akun teknisi.', 403);
+        }
+
+        $suspendedUntil = !empty($validated['suspended_until'])
+            ? Carbon::parse($validated['suspended_until'])
+            : now()->addDays((int) $validated['duration_days']);
+
+        return DB::transaction(function () use ($workerId, $providerMembership, $user, $validated, $suspendedUntil) {
+            $workerMembership = Membership::lockForUpdate()
+                ->where(function ($q) use ($workerId) {
+                    $q->where('id', $workerId)->orWhere('user_id', $workerId);
+                })
+                ->where('organization_id', $providerMembership->organization_id)
+                ->where('kind', 'WORKER')
+                ->first();
+
+            if (!$workerMembership) {
+                return ApiResponse::error('IDENTITY_RESOURCE_NOT_FOUND', 'Keanggotaan teknisi tidak ditemukan.', 404);
+            }
+
+            $workerMembership->status = 'SUSPENDED';
+            $workerMembership->suspended_until = $suspendedUntil;
+            $workerMembership->suspension_reason = $validated['reason'];
+            $workerMembership->save();
+
+            RoleAssignment::where('membership_id', $workerMembership->id)
+                ->update([
+                    'status' => 'REVOKED',
+                    'revoked_at' => now(),
+                    'reason' => $validated['reason'],
+                ]);
+
+            $workerUser = User::lockForUpdate()->find($workerMembership->user_id);
+            if ($workerUser) {
+                $workerUser->status = 'SUSPENDED';
+                $workerUser->suspended_at = now();
+                $workerUser->suspended_until = $suspendedUntil;
+                $workerUser->suspension_reason = $validated['reason'];
+                $workerUser->authz_version = ($workerUser->authz_version ?? 0) + 1;
+                $workerUser->save();
+
+                AuthSession::where('user_id', $workerUser->id)
+                    ->whereNull('revoked_at')
+                    ->update(['revoked_at' => now()]);
+            }
+
+            AuditService::log(
+                $user->id,
+                'IDENTITY_WORKER_SUSPENDED',
+                'membership',
+                $workerMembership->id,
+                'SUCCESS',
+                [
+                    'reason' => $validated['reason'],
+                    'suspended_until' => $suspendedUntil->toIso8601String(),
+                ]
+            );
+
+            OutboxService::publish('membership', $workerMembership->id, 'identity.worker.suspended.v1', [
+                'membership_id' => $workerMembership->id,
+                'user_id' => $workerMembership->user_id,
+                'organization_id' => $workerMembership->organization_id,
+                'suspended_until' => $suspendedUntil->toIso8601String(),
+                'reason' => $validated['reason'],
+                'authz_version' => $workerUser?->authz_version ?? 1,
+            ]);
+
+            return ApiResponse::success(
+                $this->formatWorkerPayload($workerMembership->fresh(['user.profile', 'organization.profile'])),
+                'IDENTITY_WORKER_SUSPENDED',
+                200
+            );
+        });
+    }
+
+    /**
+     * W10: Reactivate Suspended or Deactivated Worker Account early
+     */
+    public function reactivateWorker(Request $request, string $workerId)
+    {
+        $user = Auth::user();
+        $validated = $request->validate([
+            'reason' => 'nullable|string|max:500',
+        ]);
+
+        $providerMembership = $this->resolveOwnerProviderMembership($user->id);
+        if (!$providerMembership) {
+            return ApiResponse::error('IDENTITY_PERMISSION_DENIED', 'Hanya pemilik bengkel yang dapat memulihkan akses teknisi.', 403);
+        }
+
+        return DB::transaction(function () use ($workerId, $providerMembership, $user, $validated) {
+            $workerMembership = Membership::lockForUpdate()
+                ->where(function ($q) use ($workerId) {
+                    $q->where('id', $workerId)->orWhere('user_id', $workerId);
+                })
+                ->where('organization_id', $providerMembership->organization_id)
+                ->where('kind', 'WORKER')
+                ->first();
+
+            if (!$workerMembership) {
+                return ApiResponse::error('IDENTITY_RESOURCE_NOT_FOUND', 'Keanggotaan teknisi tidak ditemukan.', 404);
+            }
+
+            $workerMembership->status = 'ACTIVE';
+            $workerMembership->suspended_until = null;
+            $workerMembership->suspension_reason = null;
+            $workerMembership->ended_at = null;
+            $workerMembership->save();
+
+            RoleAssignment::where('membership_id', $workerMembership->id)
+                ->update([
+                    'status' => 'ACTIVE',
+                    'revoked_at' => null,
+                    'reason' => null,
+                ]);
+
+            $workerUser = User::lockForUpdate()->find($workerMembership->user_id);
+            if ($workerUser) {
+                $workerUser->status = 'ACTIVE';
+                $workerUser->suspended_at = null;
+                $workerUser->suspended_until = null;
+                $workerUser->suspension_reason = null;
+                $workerUser->authz_version = ($workerUser->authz_version ?? 0) + 1;
+                $workerUser->save();
+            }
+
+            AuditService::log(
+                $user->id,
+                'IDENTITY_WORKER_REACTIVATED',
+                'membership',
+                $workerMembership->id,
+                'SUCCESS',
+                ['reason' => $validated['reason'] ?? 'Pemulihan manual oleh pemilik bengkel']
+            );
+
+            OutboxService::publish('membership', $workerMembership->id, 'identity.worker.reactivated.v1', [
+                'membership_id' => $workerMembership->id,
+                'user_id' => $workerMembership->user_id,
+                'organization_id' => $workerMembership->organization_id,
+                'authz_version' => $workerUser?->authz_version ?? 1,
+            ]);
+
+            return ApiResponse::success(
+                $this->formatWorkerPayload($workerMembership->fresh(['user.profile', 'organization.profile'])),
+                'IDENTITY_WORKER_REACTIVATED',
+                200
+            );
+        });
+    }
+
+    protected function resolveOwnerProviderMembership(string $userId): ?Membership
+    {
+        return Membership::where('user_id', $userId)
+            ->where('kind', 'OWNER')
+            ->where('status', 'ACTIVE')
+            ->whereHas('organization', fn ($q) => $q->where('type', 'PROVIDER'))
+            ->first();
     }
 
     /**

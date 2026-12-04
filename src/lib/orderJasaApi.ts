@@ -71,6 +71,35 @@ export interface BackendCustomerOrder {
   updated_at: string;
 }
 
+export interface ServiceAnalyticsItem {
+  service_id: string;
+  service_name: string;
+  total_ordered: number;
+  completed_count: number;
+  diagnosis_only_count: number;
+  in_progress_count: number;
+  cancelled_before_diagnosis_count: number;
+  active_warranty_count: number;
+  total_revenue_idr: number;
+  completion_rate: number;
+  diagnosis_conversion_rate: number;
+}
+
+export interface ServiceAnalyticsResponse {
+  period: string;
+  summary: {
+    total_services: number;
+    total_ordered: number;
+    completed_count: number;
+    diagnosis_only_count: number;
+    in_progress_count: number;
+    cancelled_before_diagnosis_count: number;
+    active_warranty_count: number;
+    total_revenue_idr: number;
+  };
+  services: ServiceAnalyticsItem[];
+}
+
 export interface BackendProviderOrder extends BackendCustomerOrder {
   active_assignment?: {
     assignment_id: string;
@@ -260,6 +289,14 @@ export const orderJasaApi = {
     if (params?.search) q.append("search", params.search);
     const qs = q.toString() ? `?${q.toString()}` : "";
     return apiFetch<any>(`/order-jasa/provider/technician-recap${qs}`);
+  },
+
+  async getServiceAnalytics(params?: { period?: string; search?: string }): Promise<ApiResponse<ServiceAnalyticsResponse>> {
+    const q = new URLSearchParams();
+    if (params?.period) q.append("period", params.period);
+    if (params?.search) q.append("search", params.search);
+    const qs = q.toString() ? `?${q.toString()}` : "";
+    return apiFetch<ServiceAnalyticsResponse>(`/order-jasa/provider/service-analytics${qs}`);
   },
 
   async getProviderOrder(id: string): Promise<ApiResponse<BackendProviderOrder>> {

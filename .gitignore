@@ -51,3 +51,6 @@ backend/**/storage/framework/views/
 storage/ai-media/
 
 
+
+# Local backend archive
+backend/services.zip

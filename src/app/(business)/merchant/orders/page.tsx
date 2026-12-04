@@ -23,10 +23,11 @@ import {
   Info,
   ClockCounterClockwise,
   X,
+  ChatCircleDots,
 } from "@phosphor-icons/react";
 import { useOrderBarang } from "@/features/order-barang/hooks/useOrderBarang";
 import { MockMerchantOrder, DeliveryMethod, DeliveryProvider } from "@/types/order-barang";
-import { MerchantOrderCard } from "@/features/order-barang/components/MerchantOrderCard";
+import { DataTable, DataTableColumn } from "@/components/ui/DataTable";
 import {
   ConfigureDeliveryModal,
   RecordDeliveredModal,
@@ -35,9 +36,8 @@ import {
   OperationalCancelModal,
   MerchantOrderDetailModal,
 } from "@/features/order-barang/components/MerchantFulfillmentModals";
-import { EmptyState } from "@/components/feedback/EmptyState";
 import { Toast } from "@/components/feedback/Toast";
-import { formatDateTimeIndo } from "@/features/order-barang/helpers";
+import { formatDateTimeIndo, formatRupiah } from "@/features/order-barang/helpers";
 
 type MerchantTab = "BELUM_BAYAR" | "MASUK" | "DIPROSES" | "DIKIRIM" | "TIBA" | "SELESAI" | "BATAL";
 
@@ -316,120 +316,314 @@ function MerchantOrdersContent() {
           )}
         </div>
 
-        {/* Content List of Orders */}
-        {(initialLoading || (isLoadingBackend && !hasLoadedBackend) || isRefreshing) ? (
-          <div className="space-y-3 animate-fade-in">
-            {/* Loading Indicator Banner */}
-            <div className="flex items-center justify-between gap-2 p-3 bg-blue-50/80 border border-blue-200/80 rounded-2xl text-xs text-blue-900 shadow-2xs">
-              <div className="flex items-center gap-2.5">
-                <div className="w-7 h-7 rounded-xl bg-blue-100 flex items-center justify-center text-blue-700 shrink-0">
-                  <ArrowsClockwise size={15} className="animate-spin text-blue-600" />
+        {/* Professional Orders DataTable (Sticky Header, Row Limit, Pagination) */}
+        <DataTable<MockMerchantOrder>
+          data={currentOrders}
+          rowKey={(o) => o.id}
+          isLoading={initialLoading || (isLoadingBackend && !hasLoadedBackend) || isRefreshing}
+          emptyTitle="Tidak Ada Pesanan pada Tab Ini"
+          emptyDescription={
+            searchQuery
+              ? "Tidak ditemukan pesanan yang sesuai dengan kata kunci pencarian Anda."
+              : activeTab === "BELUM_BAYAR"
+              ? "Belum ada pesanan yang sedang menunggu pembayaran pembeli."
+              : activeTab === "MASUK"
+              ? "Belum ada pesanan lunas baru yang menunggu diproses."
+              : activeTab === "DIPROSES"
+              ? "Tidak ada pesanan yang sedang dipersiapkan atau menunggu pengiriman."
+              : activeTab === "DIKIRIM"
+              ? "Tidak ada pesanan yang sedang berada dalam perjalanan kurir."
+              : activeTab === "TIBA"
+              ? "Belum ada pesanan yang tiba di tujuan dan menunggu konfirmasi penerimaan pelanggan."
+              : activeTab === "SELESAI"
+              ? "Belum ada riwayat pesanan yang telah selesai diserahterimakan."
+              : activeTab === "BATAL"
+              ? "Tidak ada pesanan toko yang dibatalkan."
+              : "Belum ada pesanan masuk untuk toko ini."
+          }
+          emptyAction={
+            <button
+              type="button"
+              onClick={handleRefreshData}
+              disabled={isLoadingBackend || isRefreshing}
+              className="px-4 py-2 rounded-xl bg-blue-50 text-blue-700 border border-blue-200 hover:bg-blue-100 text-xs font-bold transition flex items-center gap-2 cursor-pointer"
+            >
+              <ArrowsClockwise size={14} className={isLoadingBackend || isRefreshing ? "animate-spin" : ""} />
+              <span>Muat Ulang Data</span>
+            </button>
+          }
+          onRowClick={(ord) => setSelectedOrderForDetail(ord)}
+          columns={[
+            {
+              key: "order",
+              header: "Nomor & Tanggal",
+              render: (ord) => (
+                <div className="min-w-[140px]">
+                  <p className="font-mono text-xs font-bold text-slate-900">#{ord.orderNumber}</p>
+                  <p className="text-[11px] text-slate-500 mt-0.5">{formatDateTimeIndo(ord.createdAt)}</p>
                 </div>
-                <div>
-                  <span className="font-bold text-slate-900 block leading-tight">Memuat Data Pesanan Toko</span>
-                  <span className="text-[11px] text-slate-500">Sinkronisasi status pesanan dan transaksi terkini dari server...</span>
+              ),
+            },
+            {
+              key: "buyer",
+              header: "Pembeli & Tujuan",
+              render: (ord) => {
+                const isTech =
+                  ord.customerName?.toLowerCase().includes("teknisi") ||
+                  ord.customerName?.toLowerCase().includes("bengkel") ||
+                  ord.items.some((it) => it.quantity >= 3);
+                return (
+                  <div className="min-w-[160px] space-y-0.5">
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      <span className="font-bold text-xs text-slate-900">
+                        {ord.shippingAddressSnapshot?.recipientName || ord.customerName}
+                      </span>
+                      <span
+                        className={`px-1.5 py-0.2 rounded text-[9px] font-bold border ${
+                          isTech
+                            ? "bg-sky-50 text-[#0F4C81] border-sky-200"
+                            : "bg-slate-100 text-slate-600 border-slate-200"
+                        }`}
+                      >
+                        {isTech ? "Teknisi" : "Reguler"}
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-slate-500 line-clamp-1">
+                      {ord.shippingAddressSnapshot?.city || ord.shippingAddressSnapshot?.fullAddress || "-"}
+                    </p>
+                  </div>
+                );
+              },
+            },
+            {
+              key: "items",
+              header: "Daftar Barang",
+              render: (ord) => (
+                <div className="min-w-[200px] max-w-[260px]">
+                  <p className="font-semibold text-xs text-slate-800 line-clamp-1">
+                    {ord.items[0]?.title || "Suku Cadang"} ({ord.items[0]?.quantity || 1}x)
+                    {ord.items.length > 1 ? ` +${ord.items.length - 1} lainnya` : ""}
+                  </p>
+                  <p className="text-[10px] text-slate-500 truncate">
+                    {ord.items[0]?.variantName || "Varian Standar"}
+                  </p>
                 </div>
-              </div>
-              <span className="text-[10px] font-mono font-bold bg-white px-2.5 py-1 rounded-lg border border-blue-100 text-blue-600 shadow-3xs shrink-0">
-                Memuat Data...
-              </span>
-            </div>
+              ),
+            },
+            {
+              key: "shipping",
+              header: "Pengiriman & Resi",
+              render: (ord) => (
+                <div className="min-w-[140px]">
+                  <p className="text-xs font-semibold text-slate-800">
+                    {ord.delivery?.courierName || ord.delivery?.provider || "Armada Toko"}
+                  </p>
+                  <p className="font-mono text-[10px] text-slate-500">
+                    {ord.delivery?.trackingNumber ? `Resi: ${ord.delivery.trackingNumber}` : "Belum diatur"}
+                  </p>
+                </div>
+              ),
+            },
+            {
+              key: "total",
+              header: "Total",
+              align: "right",
+              render: (ord) => (
+                <div className="whitespace-nowrap">
+                  <p className="font-mono font-bold text-xs text-slate-900">
+                    {formatRupiah(ord.pricing?.merchantOrderTotal ?? ord.totalAmount ?? 0)}
+                  </p>
+                  <p className="text-[10px] text-slate-500">
+                    Ongkir {formatRupiah(ord.pricing?.shippingFee ?? 0)}
+                  </p>
+                </div>
+              ),
+            },
+            {
+              key: "status",
+              header: "Status",
+              align: "center",
+              render: (ord) => {
+                const isCancelPending = ord.cancellationRequest?.status === "PENDING";
+                const isFailed = ord.delivery?.deliveryStatus === "FAILED";
+                const isUnpaid = ord.status === "PAYMENT_PENDING" || ord.status === "CREATED";
+                const expired = isUnpaid && (new Date(ord.createdAt).getTime() + 6 * 3600 * 1000) <= (currentTime?.getTime() || Date.now());
+                const effective = ord.status === "CANCELLED" || expired ? "CANCELLED" : ord.status;
 
-            {[1, 2, 3].map((i) => (
-              <div
-                key={i}
-                className="bg-white rounded-2xl border border-slate-200/80 p-4 sm:p-5 animate-pulse space-y-3.5 shadow-2xs"
-              >
-                <div className="flex justify-between items-center pb-2.5 border-b border-slate-100">
-                  <div className="flex items-center gap-2">
-                    <div className="h-4 w-28 bg-slate-200 rounded-md" />
-                    <div className="h-4 w-16 bg-slate-100 rounded-md" />
+                const tone =
+                  effective === "CONFIRMED"
+                    ? "bg-sky-50 text-[#0F4C81] border-sky-200"
+                    : effective === "PROCESSING" && isCancelPending
+                    ? "bg-orange-50 text-orange-800 border-orange-200"
+                    : effective === "PROCESSING" || effective === "PACKED"
+                    ? "bg-blue-50 text-blue-700 border-blue-200"
+                    : effective === "DELIVERING" && isFailed
+                    ? "bg-rose-50 text-rose-700 border-rose-200"
+                    : effective === "DELIVERING"
+                    ? "bg-purple-50 text-purple-700 border-purple-200"
+                    : effective === "DELIVERED"
+                    ? "bg-teal-50 text-teal-800 border-teal-200"
+                    : effective === "COMPLETED"
+                    ? "bg-emerald-50 text-emerald-700 border-emerald-200"
+                    : effective === "CANCELLED"
+                    ? "bg-rose-50 text-rose-700 border-rose-200"
+                    : "bg-amber-50 text-amber-800 border-amber-200";
+
+                const label =
+                  effective === "CONFIRMED"
+                    ? "Pesanan Masuk"
+                    : effective === "PROCESSING" && isCancelPending
+                    ? "Pengajuan Batal"
+                    : effective === "PROCESSING"
+                    ? "Diproses"
+                    : effective === "PACKED"
+                    ? "Siap Kirim"
+                    : effective === "DELIVERING" && isFailed
+                    ? "Kirim Gagal"
+                    : effective === "DELIVERING"
+                    ? "Dikirim"
+                    : effective === "DELIVERED"
+                    ? "Tiba di Tujuan"
+                    : effective === "COMPLETED"
+                    ? "Selesai"
+                    : effective === "CANCELLED"
+                    ? "Dibatalkan"
+                    : "Belum Bayar";
+
+                return (
+                  <span className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-[10px] font-bold border whitespace-nowrap ${tone}`}>
+                    {label}
+                  </span>
+                );
+              },
+            },
+            {
+              key: "actions",
+              header: "Aksi",
+              align: "right",
+              render: (ord) => {
+                const isCancelPending = ord.cancellationRequest?.status === "PENDING";
+                const isFailed = ord.delivery?.deliveryStatus === "FAILED";
+                return (
+                  <div
+                    className="inline-flex items-center justify-end gap-1.5 whitespace-nowrap"
+                    onClick={(e) => e.stopPropagation()}
+                  >
+                    {ord.status === "CONFIRMED" && (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => setSelectedOrderForOperationalCancel(ord)}
+                          className="h-7 px-2 rounded-lg border border-rose-200 text-rose-600 hover:bg-rose-50 text-[11px] font-bold cursor-pointer"
+                        >
+                          Tolak
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            merchantProcessOrder(ord.id);
+                            setActiveTab("DIPROSES");
+                            setToastMessage(`Pesanan #${ord.orderNumber} mulai diproses.`);
+                            setToastType("success");
+                          }}
+                          className="h-7 px-2.5 rounded-lg bg-[#0F4C81] text-white hover:bg-[#0B3B63] text-[11px] font-bold cursor-pointer"
+                        >
+                          Proses
+                        </button>
+                      </>
+                    )}
+                    {ord.status === "PROCESSING" &&
+                      (isCancelPending ? (
+                        <button
+                          type="button"
+                          onClick={() => setSelectedOrderForCancellation(ord)}
+                          className="h-7 px-2.5 rounded-lg bg-amber-600 text-white hover:bg-amber-700 text-[11px] font-bold cursor-pointer"
+                        >
+                          Respon Batal
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            merchantPackOrder(ord.id);
+                            setToastMessage(`Pesanan #${ord.orderNumber} selesai dikemas.`);
+                            setToastType("success");
+                          }}
+                          className="h-7 px-2.5 rounded-lg bg-blue-600 text-white hover:bg-blue-700 text-[11px] font-bold cursor-pointer"
+                        >
+                          Selesai Kemas
+                        </button>
+                      ))}
+                    {ord.status === "PACKED" && (
+                      <button
+                        type="button"
+                        onClick={() => setSelectedOrderForDelivery(ord)}
+                        className="h-7 px-2.5 rounded-lg bg-purple-600 text-white hover:bg-purple-700 text-[11px] font-bold cursor-pointer"
+                      >
+                        Atur Kurir
+                      </button>
+                    )}
+                    {ord.status === "DELIVERING" &&
+                      (isFailed ? (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            merchantRetryDelivery(ord.id);
+                            setToastMessage(`Pengiriman ulang dijadwalkan untuk #${ord.orderNumber}.`);
+                            setToastType("success");
+                          }}
+                          className="h-7 px-2.5 rounded-lg bg-rose-600 text-white hover:bg-rose-700 text-[11px] font-bold cursor-pointer"
+                        >
+                          Kirim Ulang
+                        </button>
+                      ) : (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => setSelectedOrderForFailed(ord)}
+                            className="h-7 px-2 rounded-lg border border-rose-200 text-rose-700 hover:bg-rose-50 text-[11px] font-bold cursor-pointer"
+                          >
+                            Gagal
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setSelectedOrderForRecordDelivered(ord)}
+                            className="h-7 px-2.5 rounded-lg bg-teal-600 text-white hover:bg-teal-700 text-[11px] font-bold cursor-pointer"
+                          >
+                            Diterima
+                          </button>
+                        </>
+                      ))}
+                    {ord.status === "DELIVERED" && (
+                      <button
+                        type="button"
+                        onClick={() => setSelectedOrderForProof(ord)}
+                        className="h-7 px-2.5 rounded-lg bg-teal-50 border border-teal-200 text-teal-800 hover:bg-teal-100 text-[11px] font-bold cursor-pointer"
+                      >
+                        Bukti
+                      </button>
+                    )}
+                    <Link
+                      href={`/merchant/chat?partner_id=${encodeURIComponent(ord.customerId || "")}&partner_type=customer&partner_name=${encodeURIComponent(ord.customerName || "Pembeli")}&ctx_type=order_barang&ctx_id=${encodeURIComponent(ord.orderNumber || ord.id)}`}
+                      className="h-7 px-2 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 inline-flex items-center"
+                      title="Pesan Pembeli"
+                    >
+                      <ChatCircleDots size={13} weight="bold" className="text-emerald-600" />
+                    </Link>
+                    <button
+                      type="button"
+                      onClick={() => setSelectedOrderForDetail(ord)}
+                      className="h-7 px-2.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-100 text-slate-700 text-[11px] font-bold cursor-pointer inline-flex items-center gap-1"
+                    >
+                      <Eye size={12} weight="bold" />
+                      <span>Detail</span>
+                    </button>
                   </div>
-                  <div className="h-5 w-24 bg-slate-200 rounded-full" />
-                </div>
-                <div className="flex items-center gap-3">
-                  <div className="w-14 h-14 rounded-xl bg-slate-200 shrink-0" />
-                  <div className="space-y-1.5 flex-1 min-w-0">
-                    <div className="h-4 w-2/5 bg-slate-200 rounded-md" />
-                    <div className="h-3 w-1/4 bg-slate-100 rounded-md" />
-                  </div>
-                  <div className="h-4 w-20 bg-slate-200 rounded-md shrink-0" />
-                </div>
-                <div className="pt-2 border-t border-slate-100 flex items-center justify-between">
-                  <div className="h-3 w-40 bg-slate-100 rounded-md" />
-                  <div className="h-8 w-24 bg-slate-200 rounded-xl" />
-                </div>
-              </div>
-            ))}
-          </div>
-        ) : currentOrders.length === 0 ? (
-          <EmptyState
-            title="Tidak Ada Pesanan pada Tab Ini"
-            description={
-              searchQuery
-                ? "Tidak ditemukan pesanan yang sesuai dengan kata kunci pencarian Anda."
-                : activeTab === "BELUM_BAYAR"
-                ? "Belum ada pesanan yang sedang menunggu pembayaran customer."
-                : activeTab === "MASUK"
-                ? "Belum ada pesanan lunas baru yang menunggu diproses."
-                : activeTab === "DIPROSES"
-                ? "Tidak ada pesanan yang sedang dipersiapkan atau menunggu pengiriman."
-                : activeTab === "DIKIRIM"
-                ? "Tidak ada pesanan yang sedang berada dalam perjalanan kurir."
-                : activeTab === "TIBA"
-                ? "Belum ada pesanan yang tiba di tujuan dan menunggu konfirmasi penerimaan pelanggan."
-                : activeTab === "SELESAI"
-                ? "Belum ada riwayat pesanan yang telah selesai diserahterimakan."
-                : activeTab === "BATAL"
-                ? "Tidak ada pesanan toko yang dibatalkan."
-                : "Belum ada pesanan masuk untuk toko ini."
-            }
-            action={
-              <button
-                type="button"
-                onClick={handleRefreshData}
-                disabled={isLoadingBackend || isRefreshing}
-                className="px-4 py-2 rounded-xl bg-blue-50 text-blue-700 border border-blue-200 hover:bg-blue-100 text-xs font-bold transition flex items-center gap-2 shadow-2xs cursor-pointer disabled:opacity-60"
-              >
-                <ArrowsClockwise size={14} className={(isLoadingBackend || isRefreshing) ? "animate-spin" : ""} />
-                <span>{(isLoadingBackend || isRefreshing) ? "Memuat Data..." : "Periksa & Muat Ulang Data"}</span>
-              </button>
-            }
-          />
-        ) : (
-          <div className="space-y-2.5">
-            {currentOrders.map((order) => (
-              <MerchantOrderCard
-                key={order.id}
-                order={order}
-                currentTime={currentTime}
-                onViewDetail={(ord) => setSelectedOrderForDetail(ord)}
-                onStartProcessing={(ord) => {
-                  merchantProcessOrder(ord.id);
-                  setActiveTab("DIPROSES");
-                  setToastMessage(`Pesanan #${ord.orderNumber} mulai diproses (pindah ke tab Diproses).`);
-                  setToastType("success");
-                }}
-                onCancelOperational={(ord) => setSelectedOrderForOperationalCancel(ord)}
-                onPackOrder={(ord) => {
-                  merchantPackOrder(ord.id);
-                  setToastMessage(`Pesanan #${ord.orderNumber} selesai dikemas & siap diatur pengirimannya.`);
-                  setToastType("success");
-                }}
-                onConfigureDelivery={(ord) => setSelectedOrderForDelivery(ord)}
-                onRespondCancellation={(ord) => setSelectedOrderForCancellation(ord)}
-                onRecordDelivered={(ord) => setSelectedOrderForRecordDelivered(ord)}
-                onMarkDeliveryFailed={(ord) => setSelectedOrderForFailed(ord)}
-                onRetryDelivery={(ord) => {
-                  merchantRetryDelivery(ord.id);
-                  setToastMessage(`Percobaan pengiriman ulang dijadwalkan untuk pesanan #${ord.orderNumber}.`);
-                  setToastType("success");
-                }}
-                onViewProof={(ord) => setSelectedOrderForProof(ord)}
-              />
-            ))}
-          </div>
-        )}
+                );
+              },
+            },
+          ] as DataTableColumn<MockMerchantOrder>[]}
+        />
       </div>
 
       {/* MODALS */}

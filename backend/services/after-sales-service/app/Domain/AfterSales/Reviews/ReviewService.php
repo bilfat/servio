@@ -94,11 +94,6 @@ class ReviewService
                 throw new InvalidArgumentException("Target ID ulasan tidak boleh kosong.");
             }
 
-            // Absolute SERVIO Rule: Individual worker ratings are strictly prohibited
-            if (in_array($targetType, ['WORKER', 'TECHNICIAN', 'WORKER_TECHNICIAN'], true)) {
-                throw new InvalidArgumentException("Aturan mutlak SERVIO: Penilaian individu Worker tidak diizinkan dalam sistem ulasan.");
-            }
-
             // Star range: 1..5
             if ($ratingVal < 1 || $ratingVal > 5) {
                 throw new InvalidArgumentException("Nilai rating harus berada di antara 1 dan 5 bintang.");
@@ -132,8 +127,8 @@ class ReviewService
                     $hasBusiness = true;
                 }
             } elseif ($sourceKind === 'SERVICE') {
-                if (!in_array($targetType, ['SERVICE', 'PROVIDER'], true)) {
-                    throw new InvalidArgumentException("Target rating untuk pesanan jasa hanya boleh SERVICE atau PROVIDER.");
+                if (!in_array($targetType, ['SERVICE', 'PROVIDER', 'WORKER'], true)) {
+                    throw new InvalidArgumentException("Target rating untuk pesanan jasa hanya boleh SERVICE, PROVIDER, atau WORKER.");
                 }
 
                 if ($targetType === 'SERVICE') {
@@ -148,6 +143,15 @@ class ReviewService
                         throw new InvalidArgumentException("Penyedia jasa '{$targetId}' bukan penyedia dalam pesanan ini.");
                     }
                     $hasBusiness = true;
+                }
+
+                if ($targetType === 'WORKER') {
+                    if (empty($eligibility->workerId)) {
+                        throw new InvalidArgumentException("Pesanan jasa ini belum memiliki data teknisi pelaksana.");
+                    }
+                    if ($targetId !== $eligibility->workerId) {
+                        throw new InvalidArgumentException("Teknisi '{$targetId}' bukan teknisi yang menangani pesanan jasa ini.");
+                    }
                 }
             }
         }
@@ -223,6 +227,8 @@ class ReviewService
                     'source_merchant_order_id' => $normalizedSubOrderId,
                     'source_kind' => $sourceKind,
                     'owner_org_id' => $validBusinessOrgId,
+                    'worker_id' => $eligibility->workerId,
+                    'worker_name' => $eligibility->workerName,
                     'entries_count' => count($ratings),
                 ],
             ]);
@@ -355,17 +361,31 @@ class ReviewService
         return $result;
     }
 
-    public function listBusinessReviewInbox(string $businessOrgId, int $perPage = 15): LengthAwarePaginator
-    {
-        $paginator = ReviewEntry::with(['submission', 'reply'])
+    public function listBusinessReviewInbox(
+        string $businessOrgId,
+        int $perPage = 15,
+        ?string $targetType = null,
+        bool $unrepliedOnly = false
+    ): LengthAwarePaginator {
+        $query = ReviewEntry::with(['submission', 'reply'])
             ->where(function ($q) use ($businessOrgId) {
                 $q->where('owner_org_id', $businessOrgId)
                     ->orWhere(function ($sub) use ($businessOrgId) {
                         $sub->whereIn('target_type', ['MERCHANT', 'PROVIDER'])
                             ->where('target_id', $businessOrgId);
                     });
-            })
-            ->orderBy('submitted_at', 'desc')
+            });
+
+        $cleanType = $targetType ? strtoupper(trim($targetType)) : null;
+        if ($cleanType && in_array($cleanType, ['PRODUCT', 'SERVICE', 'MERCHANT', 'PROVIDER', 'WORKER'], true)) {
+            $query->where('target_type', $cleanType);
+        }
+
+        if ($unrepliedOnly) {
+            $query->whereDoesntHave('reply');
+        }
+
+        $paginator = $query->orderBy('submitted_at', 'desc')
             ->paginate($perPage);
 
         $this->enrichReviewEntries($paginator->items());
@@ -390,6 +410,7 @@ class ReviewService
         $merchantEntries = $visibleEntries->where('target_type', 'MERCHANT');
         $serviceEntries = $visibleEntries->where('target_type', 'SERVICE');
         $providerEntries = $visibleEntries->where('target_type', 'PROVIDER');
+        $workerEntries = $visibleEntries->where('target_type', 'WORKER');
 
         $productCount = $productEntries->count();
         $productAvg = $productCount > 0 ? round((float) $productEntries->avg('rating'), 1) : 0.0;
@@ -403,9 +424,37 @@ class ReviewService
         $providerCount = $providerEntries->count();
         $providerAvg = $providerCount > 0 ? round((float) $providerEntries->avg('rating'), 1) : 0.0;
 
+        $workerCount = $workerEntries->count();
+        $workerAvg = $workerCount > 0 ? round((float) $workerEntries->avg('rating'), 1) : 0.0;
+
+        $workerIds = $workerEntries->pluck('target_id')->unique()->filter()->values()->all();
+        $workerNames = $this->resolveWorkerNamesMap($workerIds);
+
+        $workerRatings = $workerEntries
+            ->groupBy('target_id')
+            ->map(function ($group, $workerId) use ($workerNames) {
+                $id = (string) $workerId;
+                return [
+                    'worker_id' => $id,
+                    'worker_name' => $workerNames[$id] ?? ('Teknisi #' . strtoupper(substr(preg_replace('/[^a-zA-Z0-9]/', '', $id), -4))),
+                    'average_rating' => round((float) $group->avg('rating'), 1),
+                    'total_reviews' => $group->count(),
+                    'distribution' => [
+                        '5' => $group->where('rating', 5)->count(),
+                        '4' => $group->where('rating', 4)->count(),
+                        '3' => $group->where('rating', 3)->count(),
+                        '2' => $group->where('rating', 2)->count(),
+                        '1' => $group->where('rating', 1)->count(),
+                    ],
+                ];
+            })
+            ->sortByDesc('average_rating')
+            ->values()
+            ->all();
+
         $resolvedOrgType = strtoupper((string) $orgType);
         if (!in_array($resolvedOrgType, ['MERCHANT', 'PROVIDER'], true)) {
-            $resolvedOrgType = ($serviceCount > 0 || $providerCount > 0) && $productCount === 0 && $merchantCount === 0
+            $resolvedOrgType = ($serviceCount > 0 || $providerCount > 0 || $workerCount > 0) && $productCount === 0 && $merchantCount === 0
                 ? 'PROVIDER'
                 : 'MERCHANT';
         }
@@ -433,6 +482,9 @@ class ReviewService
             'service_total_ratings' => $serviceCount,
             'provider_average_rating' => $providerAvg,
             'provider_total_ratings' => $providerCount,
+            'worker_average_rating' => $workerAvg,
+            'worker_total_ratings' => $workerCount,
+            'worker_ratings' => $workerRatings,
             'total_reviews' => $totalVisible,
             'unreplied_count' => $unrepliedCount,
         ];
@@ -505,6 +557,14 @@ class ReviewService
             }
         }
 
+        $workerIds = [];
+        foreach ($entryList as $entry) {
+            if (strtoupper((string) $entry->target_type) === 'WORKER' && $entry->target_id) {
+                $workerIds[] = $entry->target_id;
+            }
+        }
+        $workerNames = $this->resolveWorkerNamesMap(array_values(array_unique($workerIds)));
+
         foreach ($entryList as $entry) {
             $sub = $entry->relationLoaded('submission') ? $entry->submission : null;
             $outboxPayload = $outboxBySubmission[$entry->submission_id] ?? [];
@@ -520,6 +580,14 @@ class ReviewService
                 ? (string) $outboxPayload['customer_display_name']
                 : $this->formatSafeCustomerDisplayName(null, $customerId);
 
+            if (strtoupper((string) $entry->target_type) === 'WORKER') {
+                $resolvedWorkerName = $outboxPayload['worker_name']
+                    ?? ($workerNames[$entry->target_id] ?? null)
+                    ?? ('Teknisi #' . strtoupper(substr(preg_replace('/[^a-zA-Z0-9]/', '', (string) $entry->target_id), -4)));
+                $entry->setAttribute('target_name', $resolvedWorkerName);
+                $entry->setAttribute('worker_name', $resolvedWorkerName);
+            }
+
             $entry->setAttribute('review_text', $entry->text);
             $entry->setAttribute('ordered_at', $orderedAt);
             $entry->setAttribute('customer_display_name', $customerDisplayName);
@@ -531,6 +599,55 @@ class ReviewService
                 $entry->reply->setAttribute('reply_text', $entry->reply->text);
             }
         }
+    }
+
+    /**
+     * Resolve technician display names from identity user profiles or outbox snapshots.
+     *
+     * @param array<int, string> $workerIds
+     * @return array<string, string>
+     */
+    protected function resolveWorkerNamesMap(array $workerIds): array
+    {
+        $cleanIds = array_values(array_unique(array_filter(array_map('trim', $workerIds))));
+        if (empty($cleanIds)) {
+            return [];
+        }
+
+        $names = [];
+        try {
+            $profiles = DB::table('servio_identity_db.user_profiles')
+                ->whereIn('user_id', $cleanIds)
+                ->get(['user_id', 'display_name', 'legal_name']);
+
+            foreach ($profiles as $profile) {
+                $label = trim((string) ($profile->display_name ?: $profile->legal_name));
+                if ($label !== '') {
+                    $names[(string) $profile->user_id] = $label;
+                }
+            }
+        } catch (\Throwable $e) {
+            // Identity DB may not be available in isolated tests
+        }
+
+        $missing = array_values(array_diff($cleanIds, array_keys($names)));
+        if (!empty($missing)) {
+            $events = OutboxEvent::where('event_type', 'after_sales.review.created.v1')
+                ->orderBy('created_at', 'desc')
+                ->limit(200)
+                ->get(['payload']);
+
+            foreach ($events as $ev) {
+                $payload = is_array($ev->payload) ? $ev->payload : [];
+                $wId = isset($payload['worker_id']) ? (string) $payload['worker_id'] : '';
+                $wName = isset($payload['worker_name']) ? trim((string) $payload['worker_name']) : '';
+                if ($wId !== '' && $wName !== '' && !isset($names[$wId])) {
+                    $names[$wId] = $wName;
+                }
+            }
+        }
+
+        return $names;
     }
 
     public function formatSafeCustomerDisplayName(?string $rawName, string $customerId): string
