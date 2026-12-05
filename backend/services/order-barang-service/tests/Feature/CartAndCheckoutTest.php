@@ -282,4 +282,185 @@ class CartAndCheckoutTest extends TestCase
         $order = Order::where('checkout_group_id', $groupId)->first();
         $this->assertEquals(Order::STATUS_PAYMENT_PENDING, $order->status);
     }
+
+    public function test_preview_quote_applies_active_customer_fee_policy_when_available(): void
+    {
+        $this->setupMerchantWithTiers('ORG_STORE_A');
+        $headers = $this->customerHeaders('CUST_TEST_01');
+
+        $cartRes = $this->postJson('/api/v1/order-barang/cart/items', [
+            'product_id' => 'PROD_A_01',
+            'variant_id' => 'VAR_A_01',
+            'quantity' => 1,
+            'merchant_org_id' => 'ORG_STORE_A',
+        ], $headers);
+        $cartItemId = $cartRes->json('data.id');
+
+        $mockFinance = Mockery::mock(FinanceCheckoutClient::class);
+        $this->app->instance(FinanceCheckoutClient::class, $mockFinance);
+        $mockFinance->shouldReceive('getActiveCustomerFeePolicy')
+            ->once()
+            ->andReturn([
+                'has_active_policy' => true,
+                'policy_name' => 'biaya aplikasi',
+                'policy_slug' => 'fee-cust-only-1792681516498',
+                'version_no' => 3,
+                'policy_code' => 'CUSTOMER_PRODUCT_APP_FEE',
+                'fee_type' => 'FIXED',
+                'fixed_amount_idr' => 2500,
+                'percentage_rate' => null,
+            ]);
+
+        $quoteRes = $this->postJson('/api/v1/order-barang/checkout-quotes', [
+            'address_id' => 'ADDR_01',
+            'cart_item_ids' => [$cartItemId],
+        ], $headers);
+
+        $quoteRes->assertStatus(200);
+        $quoteRes->assertJsonPath('data.customer_app_fee_idr', 2500);
+        $quoteRes->assertJsonPath('data.finance_quote_status', 'POLICY_APPLIED');
+        $quoteRes->assertJsonPath('data.customer_fee_policy.policy_name', 'biaya aplikasi');
+    }
+
+    public function test_preview_quote_returns_null_fee_and_awaiting_status_when_finance_unavailable(): void
+    {
+        $this->setupMerchantWithTiers('ORG_STORE_A');
+        $headers = $this->customerHeaders('CUST_TEST_01');
+
+        $cartRes = $this->postJson('/api/v1/order-barang/cart/items', [
+            'product_id' => 'PROD_A_01',
+            'variant_id' => 'VAR_A_01',
+            'quantity' => 1,
+            'merchant_org_id' => 'ORG_STORE_A',
+        ], $headers);
+        $cartItemId = $cartRes->json('data.id');
+
+        $mockFinance = Mockery::mock(FinanceCheckoutClient::class);
+        $this->app->instance(FinanceCheckoutClient::class, $mockFinance);
+        $mockFinance->shouldReceive('getActiveCustomerFeePolicy')
+            ->once()
+            ->andReturn(null);
+
+        $quoteRes = $this->postJson('/api/v1/order-barang/checkout-quotes', [
+            'address_id' => 'ADDR_01',
+            'cart_item_ids' => [$cartItemId],
+        ], $headers);
+
+        $quoteRes->assertStatus(200);
+        $quoteRes->assertJsonPath('data.customer_app_fee_idr', null);
+        $quoteRes->assertJsonPath('data.customer_fee_policy', null);
+        $quoteRes->assertJsonPath('data.finance_quote_status', 'AWAITING_FINAL_CHECKOUT');
+    }
+
+    public function test_payment_intent_accepts_option_b_gateway_fee_and_allows_switching_method(): void
+    {
+        $this->setupMerchantWithTiers('ORG_STORE_A');
+        $headers = $this->customerHeaders('CUST_TEST_01');
+
+        $mockFinance = Mockery::mock(FinanceCheckoutClient::class);
+        $this->app->instance(FinanceCheckoutClient::class, $mockFinance);
+
+        $mockFinance->shouldReceive('requestCheckoutQuote')
+            ->once()
+            ->andReturnUsing(function ($payload) {
+                $orders = $payload['merchant_orders'];
+                $allocations = [];
+                $grandTotal = 0;
+                foreach ($orders as $mOrder) {
+                    $orderTotal = $mOrder['product_subtotal_idr'] + $mOrder['shipping_customer_idr'] + 2500;
+                    $grandTotal += $orderTotal;
+                    $allocations[] = [
+                        'merchant_order_id' => $mOrder['merchant_order_id'],
+                        'merchant_org_id' => $mOrder['merchant_org_id'],
+                        'customer_total_idr' => $orderTotal,
+                        'app_fee_allocated_idr' => 2500,
+                        'customer_tax_allocated_idr' => 0,
+                    ];
+                }
+
+                return [
+                    'checkout_group_id' => $payload['checkout_group_id'],
+                    'customer_id' => $payload['customer_id'],
+                    'customer_total_idr' => $grandTotal,
+                    'allocations' => $allocations,
+                    'payload_hash' => 'hash_switch_01',
+                ];
+            });
+
+        $checkout = $this->postJson('/api/v1/order-barang/checkouts', [
+            'address_id' => 'ADDR_01',
+            'buy_now_item' => [
+                'product_id' => 'PROD_BUYNOW',
+                'variant_id' => 'VAR_BUYNOW',
+                'quantity' => 1,
+                'merchant_org_id' => 'ORG_STORE_A',
+            ],
+        ], array_merge($headers, ['Idempotency-Key' => 'KEY_SWITCH_01']));
+
+        $checkout->assertStatus(201);
+        $groupId = $checkout->json('data.checkout_group_id');
+        $baseTotal = (int) $checkout->json('data.customer_total_idr');
+
+        $mockFinance->shouldReceive('createPaymentIntent')
+            ->once()
+            ->with($groupId, 'QRIS', 'hash_switch_01', 1)
+            ->andReturn([
+                'payment_id' => 'PAY_QRIS_01',
+                'method' => 'QRIS',
+                'channel_code' => 'QRIS',
+                'base_amount_idr' => $baseTotal,
+                'gateway_fee_idr' => 500,
+                'amount_idr' => $baseTotal + 500,
+                'provider' => 'SERVIO_GATEWAY',
+                'expires_at' => now()->addHours(6)->toIso8601String(),
+                'payment_instruction' => [
+                    'type' => 'SERVIO_QRIS',
+                    'qr_url' => 'https://api.sandbox.midtrans.com/v2/qris/mock/qr-code',
+                ],
+                'is_real_payment' => true,
+            ]);
+
+        $resQris = $this->postJson("/api/v1/order-barang/checkouts/{$groupId}/payment-intents", [
+            'method' => 'QRIS',
+        ], $headers);
+
+        $resQris->assertStatus(201);
+        $resQris->assertJsonPath('data.payment_id', 'PAY_QRIS_01');
+        $resQris->assertJsonPath('data.amount_idr', $baseTotal + 500);
+        $resQris->assertJsonPath('data.gateway_fee_idr', 500);
+
+        $mockFinance->shouldReceive('createPaymentIntent')
+            ->once()
+            ->with($groupId, 'VA_BCA', 'hash_switch_01', 1)
+            ->andReturn([
+                'payment_id' => 'PAY_VABCA_02',
+                'method' => 'VA',
+                'channel_code' => 'VA_BCA',
+                'base_amount_idr' => $baseTotal,
+                'gateway_fee_idr' => 2000,
+                'amount_idr' => $baseTotal + 2000,
+                'provider' => 'SERVIO_GATEWAY',
+                'expires_at' => now()->addHours(6)->toIso8601String(),
+                'payment_instruction' => [
+                    'type' => 'SERVIO_VA',
+                    'bank_code' => 'BCA',
+                    'va_number' => '609851234567890',
+                ],
+                'is_real_payment' => true,
+            ]);
+
+        $resVa = $this->postJson("/api/v1/order-barang/checkouts/{$groupId}/payment-intents", [
+            'method' => 'VA_BCA',
+        ], $headers);
+
+        $resVa->assertStatus(201);
+        $resVa->assertJsonPath('data.payment_id', 'PAY_VABCA_02');
+        $resVa->assertJsonPath('data.channel_code', 'VA_BCA');
+        $resVa->assertJsonPath('data.amount_idr', $baseTotal + 2000);
+        $this->assertDatabaseHas('payment_projections', [
+            'checkout_group_id' => $groupId,
+            'finance_payment_id' => 'PAY_VABCA_02',
+            'amount_idr' => $baseTotal,
+        ]);
+    }
 }

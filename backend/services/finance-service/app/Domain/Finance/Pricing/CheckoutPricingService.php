@@ -254,6 +254,7 @@ class CheckoutPricingService
                 $query->whereNull('effective_until')->orWhere('effective_until', '>', $now);
             })
             ->with(['targets', 'group'])
+            ->orderByDesc('effective_from')
             ->get();
 
         $resolved = [

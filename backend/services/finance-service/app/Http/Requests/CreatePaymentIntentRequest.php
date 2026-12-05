@@ -16,6 +16,7 @@ class CreatePaymentIntentRequest extends BaseFinanceRequest
             ],
             'quote_payload_hash' => ['required', 'string', 'size:64'],
             'order_quote_revision' => ['nullable', 'integer', 'min:1'],
+            'force_refresh' => ['nullable', 'boolean'],
         ];
     }
 }

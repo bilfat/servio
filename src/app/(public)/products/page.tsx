@@ -1,11 +1,9 @@
 "use client";
 
 import React, { useState, useEffect, useCallback, useMemo, Suspense } from "react";
-import Link from "next/link";
 import { useSearchParams, useRouter } from "next/navigation";
 import {
   MagnifyingGlass,
-  ShoppingCart,
   CheckCircle,
   ArrowsDownUp,
   Package,
@@ -31,12 +29,13 @@ import {
   Car,
 } from "@phosphor-icons/react";
 import { productsApi, taxonomyApi, shopsApi } from "@/lib/servioApi";
-import { ApiProduct, ApiShopProfile, ApiBrand, getProductMediaUrl } from "@/types/domain";
+import { ApiProduct, ApiShopProfile, ApiBrand } from "@/types/domain";
 import { afterSalesApi, CatalogRatingSummaryItem } from "@/lib/afterSalesApi";
+import { ProductCard } from "@/components/features/products/ProductCard";
 import { useCart } from "@/features/cart/useCart";
 import { Modal } from "@/components/ui/Modal";
 import { Button } from "@/components/ui/Button";
-import { useActiveLocation, isSameCity, calculateStoreDistanceKm } from "@/context/LocationContext";
+import { useActiveLocation, calculateStoreDistanceKm } from "@/context/LocationContext";
 import { CategoryIconRenderer } from "@/components/common/CategoryIconRenderer";
 
 type ProductSortOption = "POPULAR" | "PRICE_LOW" | "PRICE_HIGH";
@@ -445,218 +444,72 @@ function ProductCatalogContent() {
   };
 
   const renderProductCard = (p: ApiProduct, isRecommendation = false) => {
-    const totalStock = p.totalStock ?? p.variants?.reduce((acc, v) => acc + (v.stock || 0), 0) ?? 0;
-    const isOutOfStock = totalStock <= 0;
+    const pMerchantCity =
+      p.merchant?.city ||
+      p.merchantCity ||
+      "Jakarta Pusat";
+
+    const distanceStr = getStoreDistance({
+      city: p.merchant?.city || pMerchantCity,
+      latitude: p.merchant?.latitude,
+      longitude: p.merchant?.longitude,
+      name: p.merchantName || p.merchant?.name || (p.merchant as any)?.store_name,
+      id: p.merchantOrganizationId || p.merchant?.id || (p.merchant as any)?.organization_id,
+    });
+
+    const mId = p.merchantOrganizationId || (p as any).merchantId || p.merchant?.id;
+    const mRating = mId ? merchantRatings[mId] : null;
+    const mAvg = mRating?.average_rating ?? (p as any).merchantRating ?? (p.merchant as any)?.rating ?? 0;
+    const mTotal = mRating?.total_reviews ?? (p as any).merchantReviewCount ?? (p.merchant as any)?.reviewCount ?? 0;
+
+    const ratingInfo = productRatings[p.productId];
+    const pAvg = ratingInfo?.average_rating ?? (p as any).rating ?? 0;
+    const pTotal = ratingInfo?.total_reviews ?? (p as any).reviewCount ?? 0;
+
+    const hasProdRating = pTotal > 0 && pAvg > 0;
+    const hasStoreRating = mTotal > 0 && mAvg > 0;
+
+    let combinedAvg: number | null = null;
+    if (hasProdRating && hasStoreRating) {
+      combinedAvg = (pAvg + mAvg) / 2;
+    } else if (hasProdRating) {
+      combinedAvg = pAvg;
+    } else if (hasStoreRating) {
+      combinedAvg = mAvg;
+    }
+
+    const reviewCount = pTotal > 0 ? pTotal : mTotal;
+    const ratingTitle =
+      combinedAvg !== null
+        ? hasProdRating && hasStoreRating
+          ? `Rating rata-rata: ${combinedAvg.toFixed(1)} (Produk: ${pAvg.toFixed(1)} & Toko: ${mAvg.toFixed(1)})`
+          : hasProdRating
+          ? `Rating produk: ${pAvg.toFixed(1)} (${pTotal} penilaian)`
+          : `Rating reputasi toko: ${mAvg.toFixed(1)} (${mTotal} ulasan)`
+        : undefined;
+
+    const categoryLabel =
+      categories.find((c) => c.id === p.categoryId)?.name || p.categoryName || "Suku Cadang";
 
     return (
-      <div
+      <ProductCard
         key={`${isRecommendation ? "rec-" : "prod-"}${p.productId}`}
-        className="rounded-2xl border border-slate-200 bg-white overflow-hidden shadow-xs hover:shadow-md hover:border-slate-300 transition-all flex flex-col justify-between font-body text-left group"
-      >
-        <Link href={`/products/${p.productId}`} className="relative h-40 bg-slate-50 p-3 flex flex-col justify-between border-b border-slate-100 block">
-          <div className="flex items-center justify-between z-10 gap-1.5">
-            <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-white text-slate-700 border border-slate-200 truncate">
-              {categories.find((c) => c.id === p.categoryId)?.name || p.categoryName || p.categoryId}
-            </span>
-            <div className="flex items-center gap-1">
-              {(() => {
-                let pol = p.warrantyPolicy || (p as any).warranty_policy;
-                while (typeof pol === "string") {
-                  try {
-                    const parsed = JSON.parse(pol);
-                    if (parsed === pol) break;
-                    pol = parsed;
-                  } catch {
-                    break;
-                  }
-                }
-                const days = pol?.durationDays || pol?.duration_days || (pol?.durationMonths ? pol.durationMonths * 30 : (pol?.duration_months ? pol.duration_months * 30 : null));
-                const hasWar = Boolean(
-                  pol && (
-                    (days && days > 0) ||
-                    pol.presetId || pol.preset_id ||
-                    (pol.name && pol.name !== "Tanpa Garansi")
-                  )
-                );
-                if (!hasWar) return null;
-                return (
-                  <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-800 border border-emerald-200 flex items-center gap-1 shrink-0">
-                    <ShieldCheck size={12} weight="fill" className="text-emerald-600" />
-                    <span>Tersedia Garansi</span>
-                  </span>
-                );
-              })()}
-              {isOutOfStock ? (
-                <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-slate-200 text-slate-600">
-                  Habis
-                </span>
-              ) : (
-                <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200 flex items-center gap-0.5">
-                  <CheckCircle size={12} weight="fill" /> Siap
-                </span>
-              )}
-            </div>
-          </div>
-
-          {getProductMediaUrl(p.media) ? (
-            <div className="absolute inset-0 flex items-center justify-center p-3 overflow-hidden">
-              <img
-                src={getProductMediaUrl(p.media)}
-                alt={p.name}
-                className="w-full h-full object-contain group-hover:scale-105 transition-transform duration-300"
-              />
-            </div>
-          ) : (
-            <div className="absolute inset-0 flex items-center justify-center opacity-20 group-hover:scale-105 transition-transform duration-300">
-              <Package size={56} weight="duotone" className="text-[#0F4C81]" />
-            </div>
-          )}
-
-          <div className="z-10 flex items-center justify-between text-[11px] text-slate-400">
-            <span className="truncate">{p.brandName || "Universal / OEM"}</span>
-          </div>
-        </Link>
-
-        <div className="p-4 flex-1 flex flex-col justify-between space-y-3">
-          <div className="space-y-1.5">
-            {(() => {
-              const pMerchantCity =
-                p.merchant?.city ||
-                p.merchantCity ||
-                (p.merchantName?.toLowerCase().includes("glodok") || p.merchantOrganizationId === "0c1467e7-af68-4b26-ae84-daa41d51aed0"
-                  ? "Jakarta Pusat"
-                  : "Jakarta Pusat");
-              const isProdSameCity = isSameCity(pMerchantCity, activeLocation.city);
-              return (
-                <div className="flex items-center gap-1.5 flex-wrap">
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      e.preventDefault();
-                      e.stopPropagation();
-                      if (p.merchantOrganizationId) {
-                        handleSelectShop({
-                          id: p.merchantOrganizationId,
-                          name: p.merchantName || "Toko Mitra",
-                          productCount: 1,
-                          city: pMerchantCity,
-                          badge: "Mitra Toko Resmi SERVIO",
-                        });
-                      }
-                    }}
-                    className="inline-flex items-center gap-1 text-[11px] font-bold text-[#0F4C81] hover:text-sky-800 bg-sky-50/80 hover:bg-sky-100 px-2 py-0.5 rounded-md border border-sky-100 transition-colors"
-                    title={`Lihat toko: ${p.merchantName || "Toko Mitra"} (${pMerchantCity})`}
-                  >
-                    <Storefront size={12} weight="bold" />
-                    <span className="truncate max-w-[120px]">{p.merchantName || "Toko Mitra Resmi"}</span>
-                  </button>
-
-                  {/* Distance Pill: Menampilkan Jarak km dari Lokasi User (Bukan teks "Sekota") */}
-                  {(() => {
-                    const distanceStr = getStoreDistance({
-                      city: p.merchant?.city || pMerchantCity,
-                      latitude: p.merchant?.latitude,
-                      longitude: p.merchant?.longitude,
-                      name: p.merchantName || p.merchant?.name || (p.merchant as any)?.store_name,
-                      id: p.merchantOrganizationId || p.merchant?.id || (p.merchant as any)?.organization_id,
-                    });
-                    return (
-                      <span
-                        className="inline-flex items-center gap-1 text-[10px] font-bold text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded-md border border-emerald-200 shadow-2xs shrink-0"
-                        title={`Jarak toko dari titik pengiriman Anda di ${activeLocation.city}: ${distanceStr}`}
-                      >
-                        <MapPin size={10} weight="fill" className="text-emerald-600 shrink-0" />
-                        <span>{distanceStr}</span>
-                      </span>
-                    );
-                  })()}
-                </div>
-              );
-            })()}
-
-            <Link href={`/products/${p.productId}`}>
-              <h2 className="text-xs font-bold text-slate-900 group-hover:text-[#0F4C81] transition-colors line-clamp-2 leading-snug">
-                {p.name}
-              </h2>
-            </Link>
-            <div className="flex items-center justify-between gap-2 pt-0.5">
-              <p className="text-[10px] text-slate-400">
-                {p.variantCount || p.variants?.length || 1} Pilihan Varian
-              </p>
-              {/* Rating Gabungan Produk & Toko (Rata-rata akurat per katalog, tidak dipisah) */}
-              {(() => {
-                const mId = p.merchantOrganizationId || (p as any).merchantId || p.merchant?.id;
-                const mRating = mId ? merchantRatings[mId] : null;
-                const mAvg = mRating?.average_rating ?? (p as any).merchantRating ?? (p.merchant as any)?.rating ?? 0;
-                const mTotal = mRating?.total_reviews ?? (p as any).merchantReviewCount ?? (p.merchant as any)?.reviewCount ?? 0;
-
-                const ratingInfo = productRatings[p.productId];
-                const pAvg = ratingInfo?.average_rating ?? (p as any).rating ?? 0;
-                const pTotal = ratingInfo?.total_reviews ?? (p as any).reviewCount ?? 0;
-
-                const hasProdRating = pTotal > 0 && pAvg > 0;
-                const hasStoreRating = mTotal > 0 && mAvg > 0;
-
-                let combinedAvg: number | null = null;
-                if (hasProdRating && hasStoreRating) {
-                  combinedAvg = (pAvg + mAvg) / 2;
-                } else if (hasProdRating) {
-                  combinedAvg = pAvg;
-                } else if (hasStoreRating) {
-                  combinedAvg = mAvg;
-                }
-
-                const reviewCount = pTotal > 0 ? pTotal : mTotal;
-
-                return combinedAvg !== null ? (
-                  <span
-                    className="inline-flex items-center gap-1 text-[10px] font-bold text-amber-700 bg-amber-50 px-1.5 py-0.5 rounded-md border border-amber-200"
-                    title={
-                      hasProdRating && hasStoreRating
-                        ? `Rating rata-rata: ${combinedAvg.toFixed(1)} (Produk: ${pAvg.toFixed(1)} & Toko: ${mAvg.toFixed(1)})`
-                        : hasProdRating
-                        ? `Rating produk: ${pAvg.toFixed(1)} (${pTotal} penilaian)`
-                        : `Rating reputasi toko: ${mAvg.toFixed(1)} (${mTotal} ulasan)`
-                    }
-                  >
-                    <Star size={11} weight="fill" className="text-amber-400" />
-                    <span>{combinedAvg.toFixed(1)}</span>
-                    <span className="text-slate-400 font-normal">({reviewCount} penilaian)</span>
-                  </span>
-                ) : (
-                  <span className="inline-flex items-center gap-1 text-[10px] text-slate-400">
-                    <Star size={11} className="text-slate-300" />
-                    <span>Belum ada penilaian</span>
-                  </span>
-                );
-              })()}
-            </div>
-          </div>
-
-          <div className="pt-3 border-t border-slate-100 flex items-center justify-between gap-2">
-            <div>
-              <p className="text-[10px] text-slate-400 font-medium">Rentang Harga</p>
-              <p className="text-xs sm:text-sm font-bold text-[#0F4C81] leading-tight">
-                {p.priceRangeFormatted ||
-                  p.priceDisplay ||
-                  (p.minPrice !== undefined && p.maxPrice !== undefined && p.minPrice !== p.maxPrice
-                    ? `Rp${p.minPrice.toLocaleString("id-ID")} - Rp${p.maxPrice.toLocaleString("id-ID")}`
-                    : p.minPrice
-                      ? `Rp${p.minPrice.toLocaleString("id-ID")}`
-                      : "Rp0")}
-              </p>
-            </div>
-
-            <Link
-              href={`/products/${p.productId}`}
-              className="p-1.5 rounded-lg bg-slate-100 text-slate-600 group-hover:bg-[#0F4C81] group-hover:text-white transition-colors"
-              title="Lihat Detail Produk"
-            >
-              <ArrowRight size={14} weight="bold" />
-            </Link>
-          </div>
-        </div>
-      </div>
+        product={p}
+        categoryLabel={categoryLabel}
+        distanceStr={distanceStr}
+        ratingAvg={combinedAvg}
+        ratingTitle={ratingTitle}
+        reviewCount={reviewCount}
+        onSelectMerchant={(shop) =>
+          handleSelectShop({
+            id: shop.id,
+            name: shop.name,
+            productCount: 1,
+            city: shop.city,
+            badge: "Mitra Toko Resmi SERVIO",
+          })
+        }
+      />
     );
   };
 
@@ -664,7 +517,7 @@ function ProductCatalogContent() {
     <div className="min-h-screen bg-white pb-24 font-body">
       {/* Header & Search Bar */}
       <div className="bg-white border-b border-slate-200 sticky top-0 z-20 shadow-xs">
-        <div className="max-w-7xl mx-auto px-4 py-6">
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6">
           <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
             <div>
               <div className="flex items-center gap-2">
@@ -868,7 +721,7 @@ function ProductCatalogContent() {
         </div>
       </div>
 
-      <div className="max-w-7xl mx-auto px-4 py-8 space-y-10">
+      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 space-y-10">
         {/* CASE 1: SPECIFIC SHOP PROFILE SELECTED (CLICKED PROFILE VIEW) */}
         {selectedShop && (
           <div className="bg-white border-2 border-sky-100 rounded-3xl p-6 sm:p-8 text-slate-900 shadow-xs relative overflow-hidden">
@@ -1039,7 +892,7 @@ function ProductCatalogContent() {
               </button>
             </div>
           ) : (
-            <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-4 gap-4 sm:gap-6">
+            <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-5">
               {sortedProducts.map((p) => renderProductCard(p, false))}
             </div>
           )}
@@ -1067,7 +920,7 @@ function ProductCatalogContent() {
               </span>
             </div>
 
-            <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-4 gap-4 sm:gap-6">
+            <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-5">
               {sortedRecommendations.map((p) => renderProductCard(p, true))}
             </div>
           </div>

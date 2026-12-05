@@ -107,8 +107,9 @@ export interface CheckoutQuoteResponse {
   merchants: MerchantQuoteBreakdown[];
   total_products_subtotal_idr: number;
   total_shipping_fee_idr: number;
-  customer_app_fee_idr: number;
+  customer_app_fee_idr: number | null;
   customer_fee_policy?: CustomerFeePolicyInfo | null;
+  finance_quote_status?: "POLICY_APPLIED" | "AWAITING_FINAL_CHECKOUT";
   tax_idr: number;
   customer_grand_total_idr: number;
   currency: string;
@@ -164,13 +165,21 @@ export interface PaymentIntentResponse {
   payment_id?: string;
   checkout_group_id: string;
   method: string;
+  channel_code?: string;
+  provider?: string;
+  provider_reference?: string | null;
   payment_reference?: string;
   qr_code_data?: string;
   virtual_account_number?: string;
   amount_idr: number;
+  base_amount_idr?: number;
+  gateway_fee_idr?: number;
+  gateway_fee_snapshot?: Record<string, any> | null;
   currency: string;
   expires_at: string;
+  payment_instruction?: any;
   instructions?: string[];
+  is_real_payment?: boolean;
   mode?: string;
   disclaimer?: string;
 }
@@ -585,13 +594,17 @@ export const orderBarangApi = {
 
     async createPaymentIntent(
       checkoutGroupId: string,
-      method: "QRIS" | "VA" | "MOCK_QRIS" | "MOCK_VA" | "MOCK_VA_BCA" | "MOCK_VA_BRI" | "MOCK_VA_MANDIRI" | "MOCK_VA_BNI"
+      method: "QRIS" | "VA" | "VA_BCA" | "VA_BNI" | "VA_BRI" | "VA_MANDIRI" | "VA_PERMATA" | "MOCK_QRIS" | "MOCK_VA" | "MOCK_VA_BCA" | "MOCK_VA_BRI" | "MOCK_VA_MANDIRI" | "MOCK_VA_BNI" | "MOCK_VA_PERMATA",
+      forceRefresh?: boolean
     ) {
       return apiFetch<PaymentIntentResponse>(
         `/order-barang/checkouts/${checkoutGroupId}/payment-intents`,
         {
           method: "POST",
-          body: JSON.stringify({ method }),
+          body: JSON.stringify({
+            method,
+            ...(forceRefresh !== undefined ? { force_refresh: forceRefresh } : {}),
+          }),
         }
       );
     },

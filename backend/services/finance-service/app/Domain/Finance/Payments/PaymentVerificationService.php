@@ -194,7 +194,36 @@ class PaymentVerificationService
             // Explicit EXPIRED outcome from gateway OR local timestamp expiry
             if ($outcome === 'EXPIRED' || $intent->status === 'EXPIRED' || ($intent->status === 'PENDING' && $intent->expires_at && now()->gte($intent->expires_at))) {
                 $intent->update(['status' => 'EXPIRED', 'is_active' => false]);
-                $intent->checkout?->update(['status' => 'EXPIRED']);
+
+                $checkout = $intent->checkout;
+                $checkoutDeadline = $checkout
+                    ? ($checkout->quoted_at ?? $checkout->created_at ?? now())
+                        ->copy()
+                        ->addHours((int) config('finance.payment_expiry_hours', 6))
+                    : null;
+                $isEarlyMidtransQris = (
+                    $effectiveProvider === 'MIDTRANS'
+                    && $intent->method === 'QRIS'
+                    && !$isSuccess
+                    && !$isSimulation
+                    && $checkoutDeadline !== null
+                    && now()->lt($checkoutDeadline)
+                );
+
+                if (!$isEarlyMidtransQris) {
+                    $checkout?->update(['status' => 'EXPIRED']);
+
+                    OutboxEvent::create([
+                        'event_type' => 'finance.payment.expired.v1',
+                        'aggregate_type' => 'PaymentIntent',
+                        'aggregate_id' => $intent->id,
+                        'payload' => [
+                            'checkout_group_id' => $checkout?->checkout_group_id,
+                            'payment_id' => $intent->id,
+                            'status' => 'EXPIRED',
+                        ],
+                    ]);
+                }
 
                 PaymentEvent::firstOrCreate(
                     [
@@ -210,17 +239,6 @@ class PaymentVerificationService
                         'payload' => $rawPayload ?? ['reason' => 'Event arrived at or after expiration timestamp'],
                     ]
                 );
-
-                OutboxEvent::create([
-                    'event_type' => 'finance.payment.expired.v1',
-                    'aggregate_type' => 'PaymentIntent',
-                    'aggregate_id' => $intent->id,
-                    'payload' => [
-                        'checkout_group_id' => $intent->checkout?->checkout_group_id,
-                        'payment_id' => $intent->id,
-                        'status' => 'EXPIRED',
-                    ],
-                ]);
 
                 if ($isSuccess || $isSimulation) {
                     $isExpired = true;

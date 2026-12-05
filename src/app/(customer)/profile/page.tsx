@@ -306,7 +306,7 @@ export default function CustomerProfilePage() {
       setAddrIsDefault(addr.isDefault);
 
       // Parse RT/RW and Patokan if present in addressLine
-      let streetVal = addr.addressLine || "";
+      const streetVal = addr.addressLine || "";
       let rtrwVal = "";
       let landmarkVal = "";
       const rtrwMatch = streetVal.match(/,\s*RT\/RW:\s*([^,(]+)/i);

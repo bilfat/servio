@@ -6953,6 +6953,36 @@ export interface ApiCategoryAuditLog {
   created_at?: string;
 }
 
+const taxonomyReadCache = new Map<string, { expiresAt: number; data: any }>();
+const taxonomyInFlight = new Map<string, Promise<any>>();
+
+function clearTaxonomyReadCache() {
+  taxonomyReadCache.clear();
+  taxonomyInFlight.clear();
+}
+
+async function cachedTaxonomyFetch<T>(cacheKey: string, fetcher: () => Promise<T>, ttlMs = 60_000): Promise<T> {
+  const now = Date.now();
+  const cached = taxonomyReadCache.get(cacheKey);
+  if (cached && cached.expiresAt > now) {
+    return cached.data as T;
+  }
+  const existing = taxonomyInFlight.get(cacheKey);
+  if (existing) {
+    return existing as Promise<T>;
+  }
+  const promise = fetcher()
+    .then((res) => {
+      taxonomyReadCache.set(cacheKey, { expiresAt: Date.now() + ttlMs, data: res });
+      return res;
+    })
+    .finally(() => {
+      taxonomyInFlight.delete(cacheKey);
+    });
+  taxonomyInFlight.set(cacheKey, promise);
+  return promise;
+}
+
 export const taxonomyApi = {
   // C01: GET /api/v1/category-masters (Roots: PRODUK / JASA)
   async getMasters() {
@@ -6986,6 +7016,9 @@ export const taxonomyApi = {
     const limit = params?.limit ?? 100;
     query.set("limit", String(limit));
     const qs = query.toString() ? `?${query.toString()}` : "";
+    if (!params?.search && !params?.include_inactive) {
+      return cachedTaxonomyFetch(`categories:${qs}`, () => apiFetch<ApiCategoryNode[]>(`/categories${qs}`));
+    }
     return apiFetch<ApiCategoryNode[]>(`/categories${qs}`);
   },
 
@@ -7001,6 +7034,7 @@ export const taxonomyApi = {
     description?: string;
     icon_name?: string;
   }) {
+    clearTaxonomyReadCache();
     return apiFetch<ApiCategoryNode>("/categories", {
       method: "POST",
       body: JSON.stringify(data),
@@ -7017,6 +7051,7 @@ export const taxonomyApi = {
     },
     lockVersion: number = 1
   ) {
+    clearTaxonomyReadCache();
     return apiFetch<ApiCategoryNode>(`/categories/${id}`, {
       method: "PATCH",
       headers: {
@@ -7037,6 +7072,7 @@ export const taxonomyApi = {
     if (lockVersion !== undefined) {
       headers["If-Match"] = String(lockVersion);
     }
+    clearTaxonomyReadCache();
     return apiFetch<ApiCategoryNode>(`/categories/${id}/status`, {
       method: "PATCH",
       headers,
@@ -7050,6 +7086,7 @@ export const taxonomyApi = {
     if (lockVersion !== undefined) {
       headers["If-Match"] = String(lockVersion);
     }
+    clearTaxonomyReadCache();
     return apiFetch<{ message: string; data: { category_id: string } }>(`/categories/${id}`, {
       method: "DELETE",
       headers,
@@ -7080,6 +7117,9 @@ export const taxonomyApi = {
     const limit = params?.limit ?? 100;
     query.set("limit", String(limit));
     const qs = query.toString() ? `?${query.toString()}` : "";
+    if (!params?.search && !params?.include_inactive) {
+      return cachedTaxonomyFetch(`subcategories:${qs}`, () => apiFetch<ApiSubcategoryNode[]>(`/subcategories${qs}`));
+    }
     return apiFetch<ApiSubcategoryNode[]>(`/subcategories${qs}`);
   },
 
@@ -7095,6 +7135,7 @@ export const taxonomyApi = {
     description?: string;
     icon_name?: string;
   }) {
+    clearTaxonomyReadCache();
     return apiFetch<ApiSubcategoryNode>("/subcategories", {
       method: "POST",
       body: JSON.stringify(data),
@@ -7111,6 +7152,7 @@ export const taxonomyApi = {
     },
     lockVersion: number = 1
   ) {
+    clearTaxonomyReadCache();
     return apiFetch<ApiSubcategoryNode>(`/subcategories/${id}`, {
       method: "PATCH",
       headers: {
@@ -7131,6 +7173,7 @@ export const taxonomyApi = {
     if (lockVersion !== undefined) {
       headers["If-Match"] = String(lockVersion);
     }
+    clearTaxonomyReadCache();
     return apiFetch<ApiSubcategoryNode>(`/subcategories/${id}/status`, {
       method: "PATCH",
       headers,
@@ -7144,6 +7187,7 @@ export const taxonomyApi = {
     if (lockVersion !== undefined) {
       headers["If-Match"] = String(lockVersion);
     }
+    clearTaxonomyReadCache();
     return apiFetch<{ message: string; data: { subcategory_id: string } }>(`/subcategories/${id}`, {
       method: "DELETE",
       headers,
@@ -7270,6 +7314,9 @@ export const taxonomyApi = {
     if (params?.status) query.set("status", params.status);
     if (params?.search) query.set("search", params.search);
     const qs = query.toString() ? `?${query.toString()}` : "";
+    if (!params?.search) {
+      return cachedTaxonomyFetch(`brands:${qs}`, () => apiFetch<import("@/types/domain").ApiBrand[]>(`/brands${qs}`));
+    }
     return apiFetch<import("@/types/domain").ApiBrand[]>(`/brands${qs}`);
   },
 
@@ -7280,6 +7327,7 @@ export const taxonomyApi = {
     description?: string;
     status?: "ACTIVE" | "INACTIVE";
   }) {
+    clearTaxonomyReadCache();
     return apiFetch<import("@/types/domain").ApiBrand>("/brands", {
       method: "POST",
       body: JSON.stringify(data),
@@ -7296,6 +7344,7 @@ export const taxonomyApi = {
       status?: "ACTIVE" | "INACTIVE";
     }
   ) {
+    clearTaxonomyReadCache();
     return apiFetch<import("@/types/domain").ApiBrand>(`/brands/${id}`, {
       method: "PATCH",
       body: JSON.stringify(data),
@@ -7304,6 +7353,7 @@ export const taxonomyApi = {
 
   // B04: DELETE /api/v1/brands/{id}
   async deleteBrand(id: string) {
+    clearTaxonomyReadCache();
     return apiFetch<{ message: string }>(`/brands/${id}`, {
       method: "DELETE",
     });

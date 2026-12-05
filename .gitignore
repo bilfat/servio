@@ -60,3 +60,7 @@ scratch/logs/
 
 # Laravel runtime files
 backend/**/storage/framework/cache/data/
+
+# Private uploads and test artifacts
+backend/**/storage/app/private/
+backend/**/storage/framework/testing/

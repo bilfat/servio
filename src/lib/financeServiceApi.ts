@@ -69,6 +69,8 @@ export interface FinancePaymentDetail {
   virtual_account_number?: string;
   payment_instruction?: PaymentInstructionPayload;
   expires_at: string;
+  checkout_expires_at?: string;
+  can_regenerate_qr?: boolean;
   paid_at?: string;
   email_receipt_status?: "PENDING" | "SENT" | "FAILED" | "SKIPPED" | string | null;
   email_receipt_sent_at?: string | null;

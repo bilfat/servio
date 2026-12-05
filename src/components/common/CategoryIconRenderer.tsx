@@ -194,8 +194,12 @@ export function CategoryIconRenderer({
     );
   }
 
-  // Otherwise, render the Phosphor icon component
+  // Otherwise, render the Phosphor icon component cleanly via createElement
   const IconComponent = resolveCategoryIconComponent(iconName, categoryName, fallbackIcon);
-  return <IconComponent size={size} weight={weight} className={`shrink-0 ${className}`} />;
+  return React.createElement(IconComponent, {
+    size,
+    weight,
+    className: `shrink-0 ${className}`,
+  });
 }
 

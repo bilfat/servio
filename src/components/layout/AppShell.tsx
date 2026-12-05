@@ -1,9 +1,8 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useState, useEffect } from "react";
 import { usePathname } from "next/navigation";
 import { useActiveRole } from "@/context/RoleContext";
-import { useProviderOperations } from "@/features/provider/useProviderOperations";
 import { Navbar } from "@/components/navigation/Navbar";
 import { RoleSidebar } from "@/components/navigation/RoleSidebar";
 import { BottomNav } from "@/components/navigation/BottomNav";
@@ -14,11 +13,11 @@ interface AppShellProps {
 }
 
 export function AppShell({ children }: AppShellProps) {
-  const { activeRole, isPublicGuest } = useActiveRole();
-  const { storeStatus } = useProviderOperations();
+  const { activeRole, isPublicGuest, user } = useActiveRole();
   const pathname = usePathname();
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
+  const [providerClosedOverride, setProviderClosedOverride] = useState(false);
 
   // Close mobile sidebar drawer whenever route changes without triggering cascading effect render
   const [prevPathname, setPrevPathname] = useState(pathname);
@@ -49,7 +48,20 @@ export function AppShell({ children }: AppShellProps) {
   const isProviderRoute = Boolean(
     pathname?.startsWith("/provider/") || pathname === "/provider" || pathname?.startsWith("/business/provider")
   );
-  const isProviderClosed = isProviderRoute && storeStatus === "TEMPORARY_CLOSED";
+
+  useEffect(() => {
+    if (!isProviderRoute) {
+      setProviderClosedOverride(false);
+      return;
+    }
+    const stored = typeof window !== "undefined" ? localStorage.getItem("servio_provider_store_status") : null;
+    const fromUser =
+      (user.activeOrganization?.operational_status as string | undefined) ||
+      ((user.businessProfile as { operationalStatus?: string } | undefined)?.operationalStatus);
+    setProviderClosedOverride((stored || fromUser) === "TEMPORARY_CLOSED");
+  }, [isProviderRoute, user.activeOrganization?.operational_status, user.businessProfile]);
+
+  const isProviderClosed = isProviderRoute && providerClosedOverride;
 
   const isCustomer = !isOperationalRoute && !isPublicGuest && activeRole === "CUSTOMER" && !isAuthPage;
   const isWorker = (pathname?.startsWith("/worker") || (!isPublicGuest && activeRole === "WORKER_TECHNICIAN")) && !isAuthPage;

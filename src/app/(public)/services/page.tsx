@@ -520,7 +520,7 @@ function ServicesCatalogContent() {
       {/* 1. HEADER & SEARCH BAR (IDENTIK DENGAN NAVIGASI /PRODUCTS)               */}
       {/* ========================================================================= */}
       <div className="bg-white border-b border-slate-200 sticky top-0 z-20 shadow-xs">
-        <div className="w-full max-w-[1440px] 2xl:max-w-[1560px] mx-auto px-4 sm:px-6 lg:px-8 xl:px-10 py-5">
+        <div className="w-full max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-5">
           <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
             <div>
               <div className="flex items-center gap-2">
@@ -753,10 +753,10 @@ function ServicesCatalogContent() {
       {/* ========================================================================= */}
       {/* 5. SERVICES CATALOG GRID (CARD KATALOG LAYANAN DENGAN INFORMASI LENGKAP)  */}
       {/* ========================================================================= */}
-      <div className="w-full max-w-[1440px] 2xl:max-w-[1560px] mx-auto px-4 sm:px-6 lg:px-8 xl:px-10 py-6 space-y-6">
+      <div className="w-full max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6 space-y-6">
         {/* Loading Skeleton */}
         {isLoading ? (
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-5">
+          <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-5">
             {[1, 2, 3, 4].map((i) => (
               <div key={i} className="rounded-2xl border border-slate-200 bg-white p-4 space-y-4 animate-pulse">
                 <div className="h-44 rounded-xl bg-slate-100" />
@@ -807,7 +807,7 @@ function ServicesCatalogContent() {
           </div>
         ) : (
           /* Real Services Grid */
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-5">
+          <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-5">
             {filteredAndSortedServices.map((service) => (
               <ServiceCard
                 key={service.id}

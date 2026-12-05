@@ -1945,7 +1945,7 @@ class ProductService
             return null;
         }
 
-        $product = Product::find($media->product_id);
+        $product = Product::withTrashed()->find($media->product_id);
         if (! $product) {
             return null;
         }

@@ -18,7 +18,7 @@ class PaymentIntentService
         protected MidtransCoreApiClient $midtransClient
     ) {}
 
-    public function createPaymentIntent(string $checkoutGroupId, string $method, string $quotePayloadHash, ?int $orderQuoteRevision = null): PaymentIntent
+    public function createPaymentIntent(string $checkoutGroupId, string $method, string $quotePayloadHash, ?int $orderQuoteRevision = null, bool $forceRefresh = false): PaymentIntent
     {
         $rawMethod = strtoupper(trim($method));
         $allowed = [
@@ -49,7 +49,14 @@ class PaymentIntentService
             throw new HttpException(409, 'Tagihan checkout ini telah lunas dibayar.');
         }
 
-        if ($checkout->status === 'EXPIRED') {
+        $checkoutDeadline = ($checkout->quoted_at ?? $checkout->created_at ?? now())
+            ->copy()
+            ->addHours((int) config('finance.payment_expiry_hours', 6));
+
+        if ($checkout->status === 'EXPIRED' || now()->gte($checkoutDeadline)) {
+            if ($checkout->status !== 'EXPIRED') {
+                $checkout->update(['status' => 'EXPIRED']);
+            }
             throw new HttpException(410, 'Tagihan checkout telah kedaluwarsa.');
         }
 
@@ -103,6 +110,7 @@ class PaymentIntentService
             $channelCode,
             $bankCode,
             $totalAmountIdr,
+            $forceRefresh,
             &$previousMidtransRefToCancel
         ) {
             $activeIntent = PaymentIntent::where('finance_checkout_id', $checkout->id)
@@ -119,7 +127,7 @@ class PaymentIntentService
                 $isSameChannel = ($existingChannel === $channelCode)
                     && ((int) $activeIntent->amount_idr === $totalAmountIdr);
 
-                if ($activeIntent->method === $baseMethod && $isSameChannel && $activeIntent->expires_at && now()->lt($activeIntent->expires_at)) {
+                if (!$forceRefresh && $activeIntent->method === $baseMethod && $isSameChannel && $activeIntent->expires_at && now()->lt($activeIntent->expires_at)) {
                     return $activeIntent;
                 }
 
@@ -142,7 +150,7 @@ class PaymentIntentService
         }
 
         $issuedAt = now();
-        $expiresAt = $issuedAt->copy()->addHours((int) config('finance.payment_expiry_hours', 6));
+        $expiresAt = $checkoutDeadline->copy();
 
         // 2. Execute external Core API charge if configured, otherwise build deterministic Mock payload
         if ($useMidtrans && $channelCfg) {
@@ -203,7 +211,8 @@ class PaymentIntentService
             $gatewayFeeIdr,
             $feeSnapshot,
             $issuedAt,
-            $expiresAt
+            $expiresAt,
+            $checkoutDeadline
         ) {
             $intent = PaymentIntent::create([
                 'finance_checkout_id' => $checkout->id,
@@ -226,7 +235,7 @@ class PaymentIntentService
 
             $checkout->update([
                 'status' => 'PAYMENT_PENDING',
-                'expires_at' => $intent->expires_at,
+                'expires_at' => $checkoutDeadline,
             ]);
 
             return $intent;

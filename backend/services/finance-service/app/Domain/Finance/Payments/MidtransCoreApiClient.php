@@ -201,7 +201,7 @@ class MidtransCoreApiClient
         return [
             'raw' => $json,
             'instruction' => $this->normalizeInstruction($channel, $orderId, $json),
-            'expires_at' => $this->resolveExpiry($json, $expiresAt),
+            'expires_at' => $this->resolveExpiry($json, $expiresAt, $issuedAt),
         ];
     }
 
@@ -304,8 +304,23 @@ class MidtransCoreApiClient
         };
     }
 
-    private function resolveExpiry(array $raw, Carbon $fallback): Carbon
+    private function resolveExpiry(array $raw, Carbon $fallback, ?Carbon $issuedAt = null): Carbon
     {
+        // Midtrans returns transaction_time & expiry_time in Asia/Jakarta without offset.
+        // Deriving duration between the two timestamps avoids timezone drift on UTC servers.
+        if (!empty($raw['transaction_time']) && !empty($raw['expiry_time']) && $issuedAt !== null) {
+            try {
+                $tx = Carbon::parse((string) $raw['transaction_time']);
+                $exp = Carbon::parse((string) $raw['expiry_time']);
+                $ttlSeconds = $tx->diffInSeconds($exp, false);
+                if ($ttlSeconds > 0) {
+                    return $issuedAt->copy()->addSeconds($ttlSeconds);
+                }
+            } catch (\Throwable) {
+                // Fall through to standard parsing
+            }
+        }
+
         if (!empty($raw['expiry_time'])) {
             try {
                 return Carbon::parse((string) $raw['expiry_time']);

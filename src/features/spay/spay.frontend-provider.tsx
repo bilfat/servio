@@ -78,6 +78,8 @@ export function SPayProvider({
   const [merchantDataMap, setMerchantDataMap] = useState<Record<string, SPayAccountSummary>>(MOCK_MERCHANT_SPAY_BY_ORG);
   const [providerDataMap, setProviderDataMap] = useState<Record<string, SPayAccountSummary>>(MOCK_PROVIDER_SPAY_BY_ORG);
 
+  const lastCustomerSpaySyncRef = React.useRef<number>(0);
+
   // Sync with authoritative backend Finance Service
   React.useEffect(() => {
     // Only attempt to sync after authentication state is settled and session is authenticated
@@ -95,6 +97,17 @@ export function SPayProvider({
       currentPath.startsWith("/register");
 
     if (isNonSpayBackofficeRoute) return;
+
+    const isCustomerSpayRoute =
+      currentPath === "/" ||
+      currentPath.startsWith("/spay") ||
+      currentPath.startsWith("/checkout") ||
+      currentPath.startsWith("/payments") ||
+      currentPath.startsWith("/orders");
+
+    if (resolvedOwnerType === "CUSTOMER" && activeRole === "CUSTOMER" && !isCustomerSpayRoute) {
+      return;
+    }
 
     const shouldEnableBackgroundPolling =
       currentPath.includes("/spay") ||
@@ -198,6 +211,12 @@ export function SPayProvider({
         !livePath.startsWith("/provider") &&
         !livePath.startsWith("/merchant")
       ) {
+        const isHighPrioritySpayRoute = livePath.startsWith("/spay") || livePath.startsWith("/checkout") || livePath.startsWith("/payments");
+        const now = Date.now();
+        if (!isHighPrioritySpayRoute && now - lastCustomerSpaySyncRef.current < 15_000) {
+          return;
+        }
+        lastCustomerSpaySyncRef.current = now;
         financeServiceApi.customer
           .getSpay()
           .then((res) => {

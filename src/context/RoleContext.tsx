@@ -1,6 +1,6 @@
 "use client";
 
-import React, { createContext, useContext, useState, useEffect } from "react";
+import React, { createContext, useContext, useState, useEffect, useCallback, useMemo } from "react";
 import {
   UserRole,
   UserContext,
@@ -76,7 +76,7 @@ export function RoleProvider({
   const [user, setUser] = useState<UserContext>(GUEST_USER_CONTEXT);
 
   // Load real authenticated user & authorization context from Laravel /auth/me
-  const refreshUser = async () => {
+  const refreshUser = useCallback(async () => {
     setIsLoadingAuth(true);
     try {
       const res = await authApi.me();
@@ -202,7 +202,7 @@ export function RoleProvider({
     } finally {
       setIsLoadingAuth(false);
     }
-  };
+  }, []);
 
   useEffect(() => {
     // Eagerly restore session from cookies upon mount to prevent flash of guest navbar
@@ -220,7 +220,7 @@ export function RoleProvider({
     refreshUser();
   }, []);
 
-  const handleSetIsPublicGuest = (isGuest: boolean) => {
+  const handleSetIsPublicGuest = useCallback((isGuest: boolean) => {
     setIsPublicGuest(isGuest);
     if (typeof window !== "undefined") {
       try {
@@ -229,9 +229,9 @@ export function RoleProvider({
         // Safe fallback
       }
     }
-  };
+  }, []);
 
-  const handleLogout = async () => {
+  const handleLogout = useCallback(async () => {
     try {
       await authApi.logout();
     } catch {
@@ -256,10 +256,10 @@ export function RoleProvider({
         window.location.href = "/";
       }
     }
-  };
+  }, []);
 
   // Switch role context with backend synchronization (Section 32)
-  const switchRole = async (roleOrAssignmentId: UserRole | string) => {
+  const switchRole = useCallback(async (roleOrAssignmentId: UserRole | string) => {
     // Match either by assignmentId or by role code
     const targetAssignment = roleAssignments.find(
       (a) => a.assignmentId === roleOrAssignmentId || a.code === roleOrAssignmentId
@@ -323,18 +323,18 @@ export function RoleProvider({
         }
       }
     }
-  };
+  }, [roleAssignments, isAuthenticated]);
 
   // Direct check for backend canonical permission code (e.g. 'service.booking.create')
-  const hasCanonicalPermission = (permissionCode: string): boolean => {
+  const hasCanonicalPermission = useCallback((permissionCode: string): boolean => {
     if (isPublicGuest) {
       return permissionCode === "service.discovery.read";
     }
     return permissions.includes(permissionCode);
-  };
+  }, [isPublicGuest, permissions]);
 
   // High-level permission evaluator combining frontend rules + backend context
-  const checkPermission = (
+  const checkPermission = useCallback((
     action: PermissionAction,
     resource: BusinessResource,
     options?: {
@@ -347,27 +347,42 @@ export function RoleProvider({
       return resource === "DISCOVERY" && action === "VIEW";
     }
     return evaluatePermission(user, action, resource, options);
-  };
+  }, [isPublicGuest, user]);
+
+  const contextValue = useMemo<RoleContextValue>(() => ({
+    user,
+    roleAssignments,
+    activeRole,
+    activeScope,
+    permissions,
+    isPublicGuest,
+    isAuthenticated,
+    isLoadingAuth,
+    setIsPublicGuest: handleSetIsPublicGuest,
+    switchRole,
+    logout: handleLogout,
+    refreshUser,
+    checkPermission,
+    hasCanonicalPermission,
+  }), [
+    user,
+    roleAssignments,
+    activeRole,
+    activeScope,
+    permissions,
+    isPublicGuest,
+    isAuthenticated,
+    isLoadingAuth,
+    handleSetIsPublicGuest,
+    switchRole,
+    handleLogout,
+    refreshUser,
+    checkPermission,
+    hasCanonicalPermission,
+  ]);
 
   return (
-    <RoleContext.Provider
-      value={{
-        user,
-        roleAssignments,
-        activeRole,
-        activeScope,
-        permissions,
-        isPublicGuest,
-        isAuthenticated,
-        isLoadingAuth,
-        setIsPublicGuest: handleSetIsPublicGuest,
-        switchRole,
-        logout: handleLogout,
-        refreshUser,
-        checkPermission,
-        hasCanonicalPermission,
-      }}
-    >
+    <RoleContext.Provider value={contextValue}>
       {children}
     </RoleContext.Provider>
   );

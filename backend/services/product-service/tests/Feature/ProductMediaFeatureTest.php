@@ -278,4 +278,59 @@ class ProductMediaFeatureTest extends TestCase
         $files = Storage::disk('local')->allFiles("products/{$this->product->id}");
         $this->assertEmpty($files, 'Storage compensation must remove orphaned files when DB transaction fails.');
     }
+
+    public function test_merchant_owner_can_stream_media_for_draft_and_archived_product_with_unencrypted_cookie(): void
+    {
+        $pngContent = base64_decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==');
+        $storageKey = "products/{$this->product->id}/owner_draft_archived.png";
+        Storage::disk('local')->put($storageKey, $pngContent);
+
+        $media = ProductMedia::create([
+            'id' => (string) \Illuminate\Support\Str::uuid(),
+            'product_id' => $this->product->id,
+            'scope' => 'GENERAL',
+            'storage_key' => $storageKey,
+            'mime_type' => 'image/png',
+            'bytes' => strlen($pngContent),
+            'sha256' => hash('sha256', $pngContent),
+            'sort_order' => 0,
+            'is_primary' => true,
+            'storage_state' => 'READY',
+        ]);
+
+        \App\Infrastructure\Identity\IdentityServiceClient::fake(function (string $action, array $params) {
+            if ($action === 'introspectSession' && ($params['session_reference'] ?? '') === 'plain-js-session-ref') {
+                return [
+                    'active' => true,
+                    'user_id' => $this->defaultMerchantUser,
+                    'role_code' => 'MERCHANT',
+                    'organization_id' => $this->defaultMerchantOrg,
+                    'role_assignment_id' => 'role-assign-1',
+                    'authz_version' => 1,
+                ];
+            }
+            return null;
+        });
+
+        // 1. DRAFT product must load via plaintext servio_session cookie from stateful frontend Origin/Referer
+        $resDraft = $this->withHeaders([
+            'Referer' => 'http://localhost:3000/merchant/products',
+        ])->withUnencryptedCookies([
+            'servio_session' => 'plain-js-session-ref',
+        ])->get("/api/v1/product-media/{$media->id}");
+
+        $resDraft->assertStatus(200);
+        $resDraft->assertHeader('Content-Type', 'image/png');
+
+        // 2. Soft-deleted (ARCHIVED / DIARSIPKAN) product must still load for owning merchant
+        $this->product->delete();
+        $resArchived = $this->withHeaders([
+            'Referer' => 'http://localhost:3000/merchant/products',
+        ])->withUnencryptedCookies([
+            'servio_session' => 'plain-js-session-ref',
+        ])->get("/api/v1/product-media/{$media->id}");
+
+        $resArchived->assertStatus(200);
+        $resArchived->assertHeader('Content-Type', 'image/png');
+    }
 }

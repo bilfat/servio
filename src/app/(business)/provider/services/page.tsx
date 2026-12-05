@@ -268,6 +268,7 @@ function ProviderServiceOfferingsContent() {
   }, []);
 
   // Add Service Modal Form State
+  const [brokenThumbUrls, setBrokenThumbUrls] = useState<Record<string, boolean>>({});
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
   const [serviceInputMode, setServiceInputMode] = useState<"SELECT_MASTER" | "CREATE_MASTER">("SELECT_MASTER");
   const [selectedMasterDefId, setSelectedMasterDefId] = useState("");
@@ -1677,10 +1678,15 @@ function ProviderServiceOfferingsContent() {
             header: "Layanan",
             render: (service) => (
               <div className="flex items-start gap-2.5 max-w-[260px]">
-                {service.thumbnailUrl ? (
+                {service.thumbnailUrl && !brokenThumbUrls[service.thumbnailUrl] ? (
                   <img
                     src={service.thumbnailUrl}
                     alt={service.name}
+                    onError={() =>
+                      setBrokenThumbUrls((prev) =>
+                        service.thumbnailUrl ? { ...prev, [service.thumbnailUrl]: true } : prev
+                      )
+                    }
                     className="w-10 h-10 rounded-lg object-cover border border-slate-200 shrink-0"
                   />
                 ) : (

@@ -13,7 +13,7 @@ interface GuestBackdropCanvasProps {
 export function GuestBackdropCanvas({ children }: GuestBackdropCanvasProps) {
   return (
     <div className="relative w-full bg-white overflow-x-clip">
-      <div className="relative z-10 max-w-[1600px] w-full mx-auto px-4 sm:px-6 lg:px-8 pt-5 pb-12 md:pb-16">
+      <div className="relative z-10 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 pt-5 pb-12 md:pb-16">
         {children}
       </div>
     </div>

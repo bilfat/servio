@@ -90,6 +90,7 @@ function MerchantProductsContent() {
   const [variantMediaFiles, setVariantMediaFiles] = useState<File[]>([]);
   const [uploadingMedia, setUploadingMedia] = useState(false);
   const [mediaError, setMediaError] = useState<string | null>(null);
+  const [brokenThumbIds, setBrokenThumbIds] = useState<Record<string, boolean>>({});
 
   // Form State for Adding Product
   const [formCategoryId, setFormCategoryId] = useState("");
@@ -1009,8 +1010,13 @@ function MerchantProductsContent() {
                 return (
                   <div className="flex items-center gap-3 min-w-[230px]">
                     <div className="relative w-11 h-11 rounded-xl bg-slate-100 border border-slate-200/90 overflow-hidden flex items-center justify-center shrink-0">
-                      {thumbUrl ? (
-                        <img src={thumbUrl} alt={p.name} className="w-full h-full object-cover" />
+                      {thumbUrl && !brokenThumbIds[p.productId] ? (
+                        <img
+                          src={thumbUrl}
+                          alt={p.name}
+                          onError={() => setBrokenThumbIds((prev) => ({ ...prev, [p.productId]: true }))}
+                          className="w-full h-full object-cover"
+                        />
                       ) : (
                         <Package size={20} className="text-slate-400" />
                       )}

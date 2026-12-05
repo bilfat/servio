@@ -2,16 +2,14 @@
 
 import React, { useState, useEffect, useMemo } from "react";
 import Link from "next/link";
-import Image from "next/image";
 import { useRouter } from "next/navigation";
 import { useActiveRole } from "@/context/RoleContext";
 import { useServices } from "@/features/discovery/useServices";
-import { CATEGORY_ICON_MAP } from "@/config/navigation";
 import { ServiceCard, ServiceCardData } from "@/components/features/services/ServiceCard";
+import { ProductCard } from "@/components/features/products/ProductCard";
 import {
   ServiceOffering,
   ApiProduct,
-  getProductMediaUrl,
 } from "@/types/domain";
 import { taxonomyApi, productsApi } from "@/lib/servioApi";
 import { afterSalesApi, CatalogRatingSummaryItem } from "@/lib/afterSalesApi";
@@ -24,12 +22,9 @@ import {
   MapPin,
   CheckCircle,
   CaretRight,
-  Star,
-  Lightning,
   NavigationArrow,
   CircleNotch,
   Package,
-  Storefront,
   UserPlus,
   Handshake,
 } from "@phosphor-icons/react";
@@ -63,14 +58,6 @@ type ProductWithRatings = ApiProduct & {
   merchantReviewCount?: number;
 };
 
-const PRODUCT_CATEGORY_ICON_RULES: Array<{ keyword: string; icon: React.ElementType }> = [
-  { keyword: "ac", icon: Wrench },
-  { keyword: "pendingin", icon: Wrench },
-  { keyword: "perkakas", icon: Wrench },
-  { keyword: "elektrik", icon: Lightning },
-  { keyword: "listrik", icon: Lightning },
-];
-
 export default function HomePage() {
   const router = useRouter();
   const { isPublicGuest, activeRole, isAuthenticated } = useActiveRole();
@@ -78,7 +65,38 @@ export default function HomePage() {
     isAuthenticated && !isPublicGuest && isOperationalRole(activeRole)
   );
 
-  // Semua hooks dideklarasikan di top-level sebelum conditional render
+  useEffect(() => {
+    if (isOperational) {
+      const target = getRoleDashboard(activeRole);
+      router.replace(target);
+    }
+  }, [isOperational, activeRole, router]);
+
+  if (isOperational) {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-white">
+        <div className="flex flex-col items-center gap-3">
+          <CircleNotch size={32} className="animate-spin text-primary" />
+          <p className="text-sm font-medium text-slate-600">
+            Mengarahkan ke Dashboard {activeRole?.replace(/_/g, " ")}...
+          </p>
+        </div>
+      </div>
+    );
+  }
+
+  // Jika pengguna adalah Pelanggan (Customer) yang sedang login, langsung tampilkan Beranda Khusus Pelanggan
+  // tanpa memicu fetch katalog guest terlebih dahulu.
+  if ((!isPublicGuest || isAuthenticated) && activeRole === "CUSTOMER") {
+    return <CustomerHomeView />;
+  }
+
+  return <GuestHomeView />;
+}
+
+function GuestHomeView() {
+  const router = useRouter();
+  const { isPublicGuest } = useActiveRole();
   const { services, isLoading: loadingServices } = useServices();
 
   const [searchQuery, setSearchQuery] = useState("");
@@ -100,18 +118,10 @@ export default function HomePage() {
   // Featured Products (Suku Cadang & Perkakas 05A)
   const [featuredProducts, setFeaturedProducts] = useState<ProductWithRatings[]>([]);
   const [isLoadingProducts, setIsLoadingProducts] = useState(true);
-  const [failedProductImages, setFailedProductImages] = useState<Record<string, boolean>>({});
   const [productRatings, setProductRatings] = useState<Record<string, CatalogRatingSummaryItem>>({});
   const [merchantRatings, setMerchantRatings] = useState<Record<string, CatalogRatingSummaryItem>>({});
   const [serviceRatings, setServiceRatings] = useState<Record<string, CatalogRatingSummaryItem>>({});
   const [providerRatings, setProviderRatings] = useState<Record<string, CatalogRatingSummaryItem>>({});
-
-  useEffect(() => {
-    if (isOperational) {
-      const target = getRoleDashboard(activeRole);
-      router.replace(target);
-    }
-  }, [isOperational, activeRole, router]);
 
   // Fetch Kategori Jasa & Kategori Produk secara paralel
   useEffect(() => {
@@ -150,7 +160,7 @@ export default function HomePage() {
         const combined = (items.length > 0 ? items : recs) as ProductWithRatings[];
         setFeaturedProducts(combined.slice(0, 4));
       })
-      .catch(() => {})
+      .catch(() => { })
       .finally(() => {
         if (mounted) setIsLoadingProducts(false);
       });
@@ -177,7 +187,7 @@ export default function HomePage() {
         .then((res) => {
           if (res.data) setProductRatings((prev) => ({ ...prev, ...res.data }));
         })
-        .catch(() => {});
+        .catch(() => { });
     }
     if (merchIds.length > 0) {
       afterSalesApi.public
@@ -185,7 +195,7 @@ export default function HomePage() {
         .then((res) => {
           if (res.data) setMerchantRatings((prev) => ({ ...prev, ...res.data }));
         })
-        .catch(() => {});
+        .catch(() => { });
     }
   }, [featuredProducts]);
 
@@ -203,7 +213,7 @@ export default function HomePage() {
         .then((res) => {
           if (res.data) setServiceRatings((prev) => ({ ...prev, ...res.data }));
         })
-        .catch(() => {});
+        .catch(() => { });
     }
     if (provIds.length > 0) {
       afterSalesApi.public
@@ -211,7 +221,7 @@ export default function HomePage() {
         .then((res) => {
           if (res.data) setProviderRatings((prev) => ({ ...prev, ...res.data }));
         })
-        .catch(() => {});
+        .catch(() => { });
     }
   }, [featuredServices]);
 
@@ -232,19 +242,6 @@ export default function HomePage() {
       iconName: c.icon_name,
     }));
   }, [liveProductCategories]);
-
-  if (isOperational) {
-    return (
-      <div className="min-h-screen flex items-center justify-center bg-white">
-        <div className="flex flex-col items-center gap-3">
-          <CircleNotch size={32} className="animate-spin text-primary" />
-          <p className="text-sm font-medium text-slate-600">
-            Mengarahkan ke Dashboard {activeRole?.replace(/_/g, " ")}...
-          </p>
-        </div>
-      </div>
-    );
-  }
 
   const handleSearch = (e: React.FormEvent) => {
     e.preventDefault();
@@ -288,11 +285,6 @@ export default function HomePage() {
 
   const displayedCategories =
     categoryTab === "JASA" ? activeServiceDomains : activeProductDomains;
-
-  // Jika pengguna adalah Pelanggan (Customer) yang sedang login, tampilkan Beranda Khusus Pelanggan
-  if ((!isPublicGuest || isAuthenticated) && activeRole === "CUSTOMER") {
-    return <CustomerHomeView />;
-  }
 
   return (
     <GuestBackdropCanvas>
@@ -435,11 +427,10 @@ export default function HomePage() {
                 {locationFeedback && (
                   <div className="mt-2 text-left">
                     <span
-                      className={`inline-flex items-center gap-1.5 text-[11px] font-semibold px-2.5 py-1 rounded-lg ${
-                        activeLoc.isGps
-                          ? "bg-emerald-500/25 text-emerald-100 border border-emerald-400/35"
-                          : "bg-sky-500/25 text-sky-100 border border-sky-400/35"
-                      }`}
+                      className={`inline-flex items-center gap-1.5 text-[11px] font-semibold px-2.5 py-1 rounded-lg ${activeLoc.isGps
+                        ? "bg-emerald-500/25 text-emerald-100 border border-emerald-400/35"
+                        : "bg-sky-500/25 text-sky-100 border border-sky-400/35"
+                        }`}
                     >
                       <CheckCircle size={13} weight="fill" />
                       <span>{locationFeedback}</span>
@@ -510,11 +501,10 @@ export default function HomePage() {
                 <button
                   type="button"
                   onClick={() => setCategoryTab("JASA")}
-                  className={`px-3.5 py-1.5 rounded-lg font-bold flex items-center gap-1.5 transition-all cursor-pointer ${
-                    categoryTab === "JASA"
-                      ? "bg-white text-primary shadow-xs"
-                      : "text-slate-600 hover:text-slate-900"
-                  }`}
+                  className={`px-3.5 py-1.5 rounded-lg font-bold flex items-center gap-1.5 transition-all cursor-pointer ${categoryTab === "JASA"
+                    ? "bg-white text-primary shadow-xs"
+                    : "text-slate-600 hover:text-slate-900"
+                    }`}
                 >
                   <Wrench size={14} weight={categoryTab === "JASA" ? "fill" : "regular"} />
                   <span>Jasa Teknisi ({services.length})</span>
@@ -522,11 +512,10 @@ export default function HomePage() {
                 <button
                   type="button"
                   onClick={() => setCategoryTab("PRODUK")}
-                  className={`px-3.5 py-1.5 rounded-lg font-bold flex items-center gap-1.5 transition-all cursor-pointer ${
-                    categoryTab === "PRODUK"
-                      ? "bg-white text-primary shadow-xs"
-                      : "text-slate-600 hover:text-slate-900"
-                  }`}
+                  className={`px-3.5 py-1.5 rounded-lg font-bold flex items-center gap-1.5 transition-all cursor-pointer ${categoryTab === "PRODUK"
+                    ? "bg-white text-primary shadow-xs"
+                    : "text-slate-600 hover:text-slate-900"
+                    }`}
                 >
                   <Package size={14} weight={categoryTab === "PRODUK" ? "fill" : "regular"} />
                   <span>Suku Cadang Resmi</span>
@@ -568,7 +557,7 @@ export default function HomePage() {
             </div>
           ) : (
             <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
-              {displayedCategories.map((domain: any) => {
+              {displayedCategories.map((domain) => {
                 return (
                   <Link
                     key={domain.id}
@@ -606,13 +595,13 @@ export default function HomePage() {
               </div>
 
               {loadingServices ? (
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+                <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-5">
                   {[1, 2, 3, 4].map((n) => (
                     <div key={n} className="h-64 rounded-2xl bg-white border border-slate-200 animate-pulse" />
                   ))}
                 </div>
               ) : featuredServices.length > 0 ? (
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+                <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-5">
                   {featuredServices.map((service) => (
                     <ServiceCard
                       key={service.id}
@@ -636,171 +625,64 @@ export default function HomePage() {
                 </Link>
               </div>
 
-          {isLoadingProducts ? (
-            <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-              {[1, 2, 3, 4].map((n) => (
-                <div key={n} className="h-68 rounded-2xl bg-white border border-slate-200 animate-pulse" />
-              ))}
-            </div>
-          ) : featuredProducts.length > 0 ? (
-            <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-              {featuredProducts.map((p) => {
-                const totalStock =
-                  p.totalStock ?? p.variants?.reduce((acc, v) => acc + (v.stock || 0), 0) ?? 0;
-                const isOutOfStock = totalStock <= 0;
-                const mediaSrc = getProductMediaUrl(p.media);
+              {isLoadingProducts ? (
+                <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-5">
+                  {[1, 2, 3, 4].map((n) => (
+                    <div key={n} className="h-68 rounded-2xl bg-white border border-slate-200 animate-pulse" />
+                  ))}
+                </div>
+              ) : featuredProducts.length > 0 ? (
+                <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-5">
+                  {featuredProducts.map((p) => {
+                    const mId = p.merchantOrganizationId || p.merchantId || p.merchant?.id;
+                    const mRating = mId ? merchantRatings[mId] : null;
+                    const mAvg = mRating?.average_rating ?? p.merchantRating ?? 0;
+                    const mTotal = mRating?.total_reviews ?? p.merchantReviewCount ?? 0;
 
-                // Rating Gabungan Produk & Toko
-                const mId = p.merchantOrganizationId || p.merchantId || p.merchant?.id;
-                const mRating = mId ? merchantRatings[mId] : null;
-                const mAvg = mRating?.average_rating ?? p.merchantRating ?? 0;
-                const mTotal = mRating?.total_reviews ?? p.merchantReviewCount ?? 0;
+                    const prodR = productRatings[p.productId];
+                    const pAvg = prodR?.average_rating ?? p.rating ?? 0;
+                    const pTotal = prodR?.total_reviews ?? p.reviewCount ?? 0;
 
-                const prodR = productRatings[p.productId];
-                const pAvg = prodR?.average_rating ?? p.rating ?? 0;
-                const pTotal = prodR?.total_reviews ?? p.reviewCount ?? 0;
+                    let combinedAvg: number | null = null;
+                    if (pTotal > 0 && pAvg > 0 && mTotal > 0 && mAvg > 0) {
+                      combinedAvg = (pAvg + mAvg) / 2;
+                    } else if (pTotal > 0 && pAvg > 0) {
+                      combinedAvg = pAvg;
+                    } else if (mTotal > 0 && mAvg > 0) {
+                      combinedAvg = mAvg;
+                    }
+                    const reviewCount = pTotal > 0 ? pTotal : mTotal;
 
-                let combinedAvg: number | null = null;
-                if (pTotal > 0 && pAvg > 0 && mTotal > 0 && mAvg > 0) {
-                  combinedAvg = (pAvg + mAvg) / 2;
-                } else if (pTotal > 0 && pAvg > 0) {
-                  combinedAvg = pAvg;
-                } else if (mTotal > 0 && mAvg > 0) {
-                  combinedAvg = mAvg;
-                }
-                const reviewCount = pTotal > 0 ? pTotal : mTotal;
+                    const distanceStr = getStoreDistance({
+                      city: p.merchant?.city || p.merchantCity || "Jakarta Pusat",
+                      latitude: p.merchant?.latitude,
+                      longitude: p.merchant?.longitude,
+                      name: p.merchantName || p.merchant?.name,
+                      id: p.merchantOrganizationId || p.merchant?.id,
+                    });
 
-                const distanceStr = getStoreDistance({
-                  city: p.merchant?.city || p.merchantCity || "Jakarta Pusat",
-                  latitude: p.merchant?.latitude,
-                  longitude: p.merchant?.longitude,
-                  name: p.merchantName || p.merchant?.name,
-                  id: p.merchantOrganizationId || p.merchant?.id,
-                });
+                    const categoryLabel =
+                      liveProductCategories.find((c) => c.id === p.categoryId)?.name ||
+                      p.categoryName ||
+                      "Suku Cadang";
 
-                return (
-                  <div
-                    key={p.productId}
-                    className="rounded-2xl border border-slate-200/90 bg-white overflow-hidden shadow-xs hover:shadow-servio-md hover:border-primary/30 transition-all duration-200 flex flex-col justify-between text-left group"
-                  >
-                    <Link
-                      href={`/products/${p.productId}`}
-                      className="relative h-38 bg-slate-50/90 p-3 flex flex-col justify-between border-b border-slate-100 block"
-                    >
-                      <div className="flex items-center justify-between z-10 gap-1">
-                        <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-white text-slate-700 border border-slate-200 truncate">
-                          {liveProductCategories.find((c) => c.id === p.categoryId)?.name ||
-                            p.categoryName ||
-                            "Suku Cadang"}
-                        </span>
-                        {isOutOfStock ? (
-                          <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-slate-200 text-slate-600 shrink-0">
-                            Habis
-                          </span>
-                        ) : (
-                          <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200 flex items-center gap-0.5 shrink-0">
-                            <CheckCircle size={12} weight="fill" /> Siap
-                          </span>
-                        )}
-                      </div>
-
-                      {mediaSrc && !failedProductImages[p.productId] ? (
-                        <div className="absolute inset-0 overflow-hidden">
-                          <Image
-                            src={mediaSrc}
-                            alt={p.name}
-                            fill
-                            unoptimized
-                            sizes="(max-width: 768px) 50vw, 25vw"
-                            onError={() =>
-                              setFailedProductImages((prev) => ({
-                                ...prev,
-                                [p.productId]: true,
-                              }))
-                            }
-                            className="object-contain p-4 group-hover:scale-105 transition-transform duration-300"
-                          />
-                        </div>
-                      ) : (
-                        <div className="absolute inset-0 flex items-center justify-center opacity-25 group-hover:scale-105 transition-transform duration-300">
-                          <Package size={48} weight="duotone" className="text-primary" />
-                        </div>
-                      )}
-
-                      <div className="z-10 text-[10px] text-slate-400 truncate">
-                        {p.brandName || "OEM / Original"}
-                      </div>
-                    </Link>
-
-                    <div className="p-3.5 flex-1 flex flex-col justify-between space-y-2.5">
-                      <div className="space-y-1.5">
-                        <div className="flex items-center gap-1.5 flex-wrap">
-                          <span className="inline-flex items-center gap-1 text-[10px] font-bold text-primary bg-sky-50 px-2 py-0.5 rounded-md border border-sky-100 truncate max-w-[130px]">
-                            <Storefront size={11} weight="bold" />
-                            <span className="truncate">{p.merchantName || "Toko Mitra"}</span>
-                          </span>
-                          <span className="inline-flex items-center gap-0.5 text-[10px] font-bold text-emerald-700 bg-emerald-50 px-1.5 py-0.5 rounded-md border border-emerald-200">
-                            <MapPin size={10} weight="fill" />
-                            <span>{distanceStr}</span>
-                          </span>
-                        </div>
-
-                        <Link href={`/products/${p.productId}`}>
-                          <h3 className="text-xs font-bold text-neutral-dark group-hover:text-primary transition-colors line-clamp-2 leading-snug">
-                            {p.name}
-                          </h3>
-                        </Link>
-
-                        <div className="flex items-center justify-between gap-2 pt-0.5">
-                          <span className="text-[10px] text-slate-400">
-                            {p.variantCount || p.variants?.length || 1} Varian
-                          </span>
-                          {combinedAvg !== null ? (
-                            <span className="inline-flex items-center gap-1 text-[10px] font-bold text-amber-700 bg-amber-50 px-1.5 py-0.5 rounded-md border border-amber-200">
-                              <Star size={11} weight="fill" className="text-amber-400" />
-                              <span>{combinedAvg.toFixed(1)}</span>
-                              <span className="text-slate-400 font-normal">({reviewCount})</span>
-                            </span>
-                          ) : (
-                            <span className="text-[10px] text-slate-400">Produk Terkurasi</span>
-                          )}
-                        </div>
-                      </div>
-
-                      <div className="pt-2.5 border-t border-slate-100 flex items-center justify-between gap-2">
-                        <div>
-                          <p className="text-[10px] text-slate-400 font-medium">Harga Resmi</p>
-                          <p className="text-xs sm:text-sm font-bold text-primary leading-tight">
-                            {p.priceRangeFormatted ||
-                              p.priceDisplay ||
-                              (p.minPrice !== undefined &&
-                              p.maxPrice !== undefined &&
-                              p.minPrice !== p.maxPrice
-                                ? `Rp${p.minPrice.toLocaleString("id-ID")} - Rp${p.maxPrice.toLocaleString("id-ID")}`
-                                : p.minPrice
-                                ? `Rp${p.minPrice.toLocaleString("id-ID")}`
-                                : "Lihat Detail")}
-                          </p>
-                        </div>
-
-                        <Link
-                          href={`/products/${p.productId}`}
-                          className="p-2 rounded-xl bg-slate-100 text-slate-600 group-hover:bg-primary group-hover:text-white transition-colors"
-                          title="Lihat Detail Produk"
-                        >
-                          <ArrowRight size={14} weight="bold" />
-                        </Link>
-                      </div>
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          ) : (
-            <div className="p-6 rounded-2xl bg-white border border-slate-200 text-center text-xs text-slate-500">
-              Belum ada produk suku cadang yang ditayangkan saat ini.
-            </div>
-          )}
+                    return (
+                      <ProductCard
+                        key={p.productId}
+                        product={p}
+                        categoryLabel={categoryLabel}
+                        distanceStr={distanceStr}
+                        ratingAvg={combinedAvg}
+                        reviewCount={reviewCount}
+                      />
+                    );
+                  })}
+                </div>
+              ) : (
+                <div className="p-6 rounded-2xl bg-white border border-slate-200 text-center text-xs text-slate-500">
+                  Belum ada produk suku cadang yang ditayangkan saat ini.
+                </div>
+              )}
             </div>
           )}
         </section>

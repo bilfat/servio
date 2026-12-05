@@ -189,4 +189,70 @@ class ServiceCatalogTest extends TestCase
         $response = $this->getJson("/api/v1/services/{$draftOffering->id}?city_code=JKT-BARAT");
         $response->assertStatus(404);
     }
+
+    public function test_provider_owner_can_stream_inactive_and_archived_media_with_unencrypted_cookie(): void
+    {
+        \Illuminate\Support\Facades\Storage::fake('local');
+
+        $offering = ServiceOffering::create([
+            'id' => (string) Str::uuid(),
+            'provider_organization_id' => $this->defaultProviderOrg,
+            'service_definition_id' => $this->activeDefinition->id,
+            'created_by_user_id' => $this->defaultProviderUser,
+            'display_name' => 'Layanan Nonaktif Media',
+            'normalized_display_name' => 'layanan nonaktif media',
+            'price_model' => 'RANGE',
+            'status' => 'INACTIVE',
+            'lock_version' => 1,
+        ]);
+
+        $pngContent = base64_decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==');
+        $storageKey = "service-media/{$offering->id}/test-media.png";
+        \Illuminate\Support\Facades\Storage::disk('local')->put('private/' . $storageKey, $pngContent);
+
+        $media = \App\Models\ServiceOfferingMedia::create([
+            'id' => (string) Str::uuid(),
+            'offering_id' => $offering->id,
+            'storage_disk' => 'local',
+            'storage_key' => $storageKey,
+            'mime_type' => 'image/png',
+            'bytes' => strlen($pngContent),
+            'sha256' => hash('sha256', $pngContent),
+            'sort_order' => 0,
+            'is_primary' => true,
+            'storage_state' => 'READY',
+        ]);
+
+        // Guest must be rejected on INACTIVE offering media
+        $this->get("/api/v1/service-media/{$media->id}")->assertStatus(403);
+
+        \App\Infrastructure\Identity\IdentityServiceClient::fake(function (string $action, array $params) {
+            if ($action === 'introspectSession' && ($params['session_reference'] ?? '') === 'plain-provider-cookie') {
+                return [
+                    'active' => true,
+                    'user_id' => $this->defaultProviderUser,
+                    'role_code' => 'SERVICE_PROVIDER',
+                    'organization_id' => $this->defaultProviderOrg,
+                    'role_assignment_id' => 'role-assign-1',
+                    'authz_version' => 1,
+                ];
+            }
+            return null;
+        });
+
+        // Owner via plaintext servio_session cookie from localhost:3000 must succeed on INACTIVE offering
+        $this->withHeaders([
+            'Referer' => 'http://localhost:3000/provider/services',
+        ])->withUnencryptedCookies([
+            'servio_session' => 'plain-provider-cookie',
+        ])->get("/api/v1/service-media/{$media->id}")->assertStatus(200);
+
+        // Archived (soft-deleted) offering media must also remain accessible to owner
+        $offering->delete();
+        $this->withHeaders([
+            'Referer' => 'http://localhost:3000/provider/services',
+        ])->withUnencryptedCookies([
+            'servio_session' => 'plain-provider-cookie',
+        ])->get("/api/v1/service-media/{$media->id}")->assertStatus(200);
+    }
 }

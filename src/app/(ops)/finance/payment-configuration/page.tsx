@@ -23,6 +23,7 @@ import { Button } from "@/components/ui/Button";
 import { Modal } from "@/components/ui/Modal";
 import { paymentConfigApi } from "@/lib/servioApi";
 import { financeServiceApi } from "@/lib/financeServiceApi";
+import { notifyFinanceConfigChanged } from "@/hooks/useFinanceSyncRefresh";
 
 type PaymentConfigTab = "methods" | "accounts";
 
@@ -214,6 +215,7 @@ function PaymentConfigurationContent() {
         isDummy: false,
       });
       showNotification(`Kanal ${ch.name} berhasil diperbarui.`);
+      notifyFinanceConfigChanged();
       await loadConfigurationData();
     } catch (err) {
       alert(err instanceof Error ? err.message : "Gagal menyimpan kanal pembayaran.");

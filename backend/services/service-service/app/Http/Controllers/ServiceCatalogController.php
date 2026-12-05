@@ -657,32 +657,43 @@ class ServiceCatalogController extends Controller
      */
     public function media(string $media_id)
     {
-        $media = ServiceOfferingMedia::with('offering')->find($media_id);
+        $media = ServiceOfferingMedia::with(['offering' => fn ($q) => $q->withTrashed()])->find($media_id);
 
         if (! $media) {
             return ApiResponse::error('SERVICE_MEDIA_NOT_FOUND', 'File gambar tidak ditemukan.', 404);
         }
 
-        // Offering must be ACTIVE, or actor must be owner/admin
-        $isPublic = $media->offering && $media->offering->status === 'ACTIVE';
+        // Offering must be ACTIVE and not deleted, or actor must be owner/admin
+        $offering = $media->offering;
+        $isPublic = $offering && $offering->status === 'ACTIVE' && $offering->deleted_at === null;
 
         /** @var AuthenticatedActor|null $actor */
         $actor = request()->attributes->get('actor');
-        $isOwner = $actor && $actor->organizationId === $media->offering?->provider_organization_id;
+        $isOwner = $actor
+            && ! $actor->isGuest
+            && ! empty($actor->organizationId)
+            && $offering
+            && $actor->organizationId === $offering->provider_organization_id;
         $isAdmin = $actor && ($actor->isAdmin() || $actor->isCeo());
 
         if (! $isPublic && ! $isOwner && ! $isAdmin) {
             return ApiResponse::error('SERVICE_MEDIA_FORBIDDEN', 'Akses ke media ini dibatasi.', 403);
         }
 
-        $path = Storage::disk($media->storage_disk)->path('private/' . $media->storage_key);
+        $disk = Storage::disk($media->storage_disk);
+        $path = $disk->path('private/' . $media->storage_key);
         if (! file_exists($path)) {
-            return ApiResponse::error('SERVICE_MEDIA_NOT_FOUND', 'File pada disk tidak ditemukan.', 404);
+            $fallbackPath = $disk->path($media->storage_key);
+            if (file_exists($fallbackPath)) {
+                $path = $fallbackPath;
+            } else {
+                return ApiResponse::error('SERVICE_MEDIA_NOT_FOUND', 'File pada disk tidak ditemukan.', 404);
+            }
         }
 
         return response()->file($path, [
             'Content-Type' => $media->mime_type,
-            'Cache-Control' => 'public, max-age=86400',
+            'Cache-Control' => $isPublic ? 'public, max-age=86400' : 'private, max-age=3600',
         ]);
     }
 }

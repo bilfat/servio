@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useEffect, useMemo, Suspense } from "react";
+import React, { useState, useEffect, useMemo, useCallback, Suspense } from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import {
@@ -34,6 +34,7 @@ import { formatRupiah } from "@/components/data-display/PriceBreakdown";
 import { Toast } from "@/components/feedback/Toast";
 import { profileApi } from "@/lib/servioApi";
 import { financeServiceApi, ActivePaymentChannel } from "@/lib/financeServiceApi";
+import { useFinanceSyncRefresh } from "@/hooks/useFinanceSyncRefresh";
 
 interface CheckoutPaymentOption {
   id: string;
@@ -236,22 +237,24 @@ function ProductCheckoutContent() {
   const [isPaymentDropdownOpen, setIsPaymentDropdownOpen] = useState(false);
   const [liveChannels, setLiveChannels] = useState<ActivePaymentChannel[] | null>(null);
 
-  useEffect(() => {
-    let cancelled = false;
-    financeServiceApi.customer
-      .getActiveChannels(grandTotal > 0 ? grandTotal : undefined)
-      .then((res) => {
-        if (!cancelled && res.data?.channels && Array.isArray(res.data.channels) && res.data.channels.length > 0) {
-          setLiveChannels(res.data.channels);
-        }
-      })
-      .catch(() => {
-        // Fallback smoothly to default channels
-      });
-    return () => {
-      cancelled = true;
-    };
+  const fetchLiveChannels = useCallback(async () => {
+    try {
+      const res = await financeServiceApi.customer.getActiveChannels(
+        grandTotal > 0 ? grandTotal : undefined
+      );
+      if (res.data?.channels && Array.isArray(res.data.channels) && res.data.channels.length > 0) {
+        setLiveChannels(res.data.channels);
+      }
+    } catch {
+      // Fallback smoothly to default channels
+    }
   }, [grandTotal]);
+
+  useEffect(() => {
+    void fetchLiveChannels();
+  }, [fetchLiveChannels]);
+
+  useFinanceSyncRefresh(fetchLiveChannels);
 
   const paymentOptions = useMemo<CheckoutPaymentOption[]>(() => {
     if (liveChannels && liveChannels.length > 0) {

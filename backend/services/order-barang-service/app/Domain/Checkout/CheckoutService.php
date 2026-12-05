@@ -98,8 +98,9 @@ class CheckoutService
 
         // Fetch active customer fee policy from Finance 06
         $activeFeePolicy = $this->financeClient->getActiveCustomerFeePolicy();
-        $customerAppFee = 0;
-        if ($activeFeePolicy) {
+        $customerAppFee = null;
+        if ($activeFeePolicy !== null) {
+            $customerAppFee = 0;
             if (($activeFeePolicy['fee_type'] ?? '') === 'FIXED') {
                 $customerAppFee = (int) ($activeFeePolicy['fixed_amount_idr'] ?? 0);
             } elseif (($activeFeePolicy['fee_type'] ?? '') === 'PERCENTAGE') {
@@ -108,7 +109,7 @@ class CheckoutService
             }
         }
 
-        $grandTotal = $totalProductSubtotal + $totalShippingFee + $customerAppFee;
+        $grandTotal = $totalProductSubtotal + $totalShippingFee + ($customerAppFee ?? 0);
 
         return [
             'quote_reference' => 'Q_' . Str::upper(Str::random(10)),
@@ -126,7 +127,7 @@ class CheckoutService
             'tax_idr' => 0,
             'estimated_grand_total_idr' => $grandTotal,
             'customer_grand_total_idr' => $grandTotal,
-            'finance_quote_status' => $activeFeePolicy ? 'POLICY_APPLIED' : 'AWAITING_FINAL_CHECKOUT',
+            'finance_quote_status' => $activeFeePolicy !== null ? 'POLICY_APPLIED' : 'AWAITING_FINAL_CHECKOUT',
             'currency' => 'IDR',
         ];
     }
@@ -395,7 +396,8 @@ class CheckoutService
     public function createPaymentIntent(
         string $customerId,
         string $checkoutGroupId,
-        string $method
+        string $method,
+        bool $forceRefresh = false
     ): array {
         $group = CheckoutGroup::where('id', $checkoutGroupId)->where('customer_id', $customerId)->first();
         if (!$group) {
@@ -406,33 +408,58 @@ class CheckoutService
             throw new Exception('Checkout group belum memiliki quote Finance yang sah.', 409);
         }
 
-        // Check if active payment projection exists
+        // Check if payment is already settled
         $existingProjection = PaymentProjection::where('checkout_group_id', $group->id)->first();
-        if ($existingProjection && $existingProjection->payment_status === 'PENDING' && $existingProjection->expires_at && now()->lessThan($existingProjection->expires_at)) {
-            return [
-                'payment_id' => $existingProjection->finance_payment_id,
-                'checkout_group_id' => $group->id,
-                'status' => 'PENDING',
-                'amount_idr' => $existingProjection->amount_idr,
-                'currency' => $existingProjection->currency,
-                'expires_at' => $existingProjection->expires_at->toIso8601String(),
-                'payment_instruction' => 'Silakan selesaikan pembayaran sesuai instruksi QRIS/VA sebelumnya.',
-            ];
+        if ($group->payment_status_projection === 'PAID' || ($existingProjection && $existingProjection->payment_status === 'PAID')) {
+            throw new Exception('Tagihan checkout group telah lunas dibayar.', 409);
         }
 
-        // FIX 03: Stock Reservation Fail-Closed Gate
-        // Verify that atomic stock reservation is either confirmed or supported.
-        foreach ($group->orders as $ord) {
-            $reservationResult = $this->productClient->reserveInventory(
-                $ord->id,
-                $ord->items->map(fn($it) => [
-                    'variant_id' => $it->variant_id,
-                    'quantity' => $it->quantity,
-                ])->toArray()
-            );
+        // FIX 03: Stock Reservation Fail-Closed Gate (skip re-reservation if already reserved for this group)
+        $alreadyReserved = $group->orders->every(function ($ord) {
+            $itemIds = $ord->items->pluck('id')->all();
+            if (empty($itemIds)) {
+                return true;
+            }
+            return OrderStockReservation::whereIn('order_item_id', $itemIds)
+                ->where('reservation_status', 'RESERVED')
+                ->count() === count($itemIds);
+        });
 
-            if (!$reservationResult['success']) {
-                $status = $reservationResult['status'] ?? 'PENDING_PRODUCT_CONTRACT';
+        if (!$alreadyReserved) {
+            foreach ($group->orders as $ord) {
+                $reservationResult = $this->productClient->reserveInventory(
+                    $ord->id,
+                    $ord->items->map(fn($it) => [
+                        'variant_id' => $it->variant_id,
+                        'quantity' => $it->quantity,
+                    ])->toArray()
+                );
+
+                if (!$reservationResult['success']) {
+                    $status = $reservationResult['status'] ?? 'PENDING_PRODUCT_CONTRACT';
+                    foreach ($ord->items as $it) {
+                        OrderStockReservation::updateOrCreate(
+                            ['order_item_id' => $it->id],
+                            [
+                                'id' => (string) Str::ulid(),
+                                'order_id' => $ord->id,
+                                'variant_id' => $it->variant_id,
+                                'quantity' => $it->quantity,
+                                'remote_reservation_id' => 'PENDING_' . $ord->id,
+                                'reservation_status' => $status,
+                                'reserved_until' => now()->addHours(6),
+                            ]
+                        );
+                    }
+
+                    if ($status === 'PENDING_PRODUCT_CONTRACT') {
+                        throw new Exception('PENDING_PRODUCT_CONTRACT: Kontrak reservasi stok anti-oversell atomik belum tersedia di Product Service 03. Pembayaran diblokir demi keamanan stok.', 409);
+                    }
+
+                    throw new Exception("Gagal mencadangkan stok produk untuk pesanan toko {$ord->merchant_org_id}: " . ($reservationResult['message'] ?? 'Stok tidak mencukupi'), 409);
+                }
+
+                // Persist confirmed stock reservation
                 foreach ($ord->items as $it) {
                     OrderStockReservation::updateOrCreate(
                         ['order_item_id' => $it->id],
@@ -441,44 +468,30 @@ class CheckoutService
                             'order_id' => $ord->id,
                             'variant_id' => $it->variant_id,
                             'quantity' => $it->quantity,
-                            'remote_reservation_id' => 'PENDING_' . $ord->id,
-                            'reservation_status' => $status,
+                            'remote_reservation_id' => 'RES_' . $ord->id,
+                            'reservation_status' => 'RESERVED',
                             'reserved_until' => now()->addHours(6),
                         ]
                     );
                 }
-
-                if ($status === 'PENDING_PRODUCT_CONTRACT') {
-                    throw new Exception('PENDING_PRODUCT_CONTRACT: Kontrak reservasi stok anti-oversell atomik belum tersedia di Product Service 03. Pembayaran diblokir demi keamanan stok.', 409);
-                }
-
-                throw new Exception("Gagal mencadangkan stok produk untuk pesanan toko {$ord->merchant_org_id}: " . ($reservationResult['message'] ?? 'Stok tidak mencukupi'), 409);
-            }
-
-            // Persist confirmed stock reservation
-            foreach ($ord->items as $it) {
-                OrderStockReservation::updateOrCreate(
-                    ['order_item_id' => $it->id],
-                    [
-                        'id' => (string) Str::ulid(),
-                        'order_id' => $ord->id,
-                        'variant_id' => $it->variant_id,
-                        'quantity' => $it->quantity,
-                        'remote_reservation_id' => 'RES_' . $ord->id,
-                        'reservation_status' => 'RESERVED',
-                        'reserved_until' => now()->addHours(6),
-                    ]
-                );
             }
         }
 
         // Call Finance Service for authoritative payment intent
-        $intent = $this->financeClient->createPaymentIntent(
-            $group->id,
-            $method,
-            $group->finance_quote_hash,
-            $group->quote_revision
-        );
+        $intent = $forceRefresh
+            ? $this->financeClient->createPaymentIntent(
+                $group->id,
+                $method,
+                $group->finance_quote_hash,
+                $group->quote_revision,
+                true
+            )
+            : $this->financeClient->createPaymentIntent(
+                $group->id,
+                $method,
+                $group->finance_quote_hash,
+                $group->quote_revision
+            );
 
         // FIX 05: Strict Authoritative Validation - NO DUMMY FALLBACKS!
         if (empty($intent['payment_id'])) {
@@ -486,11 +499,20 @@ class CheckoutService
         }
         $paymentId = (string) $intent['payment_id'];
 
-        if (!isset($intent['amount_idr']) || (int) $intent['amount_idr'] !== (int) $group->customer_total_idr) {
-            $intentAmt = $intent['amount_idr'] ?? 'null';
+        $baseAmountIdr = isset($intent['base_amount_idr'])
+            ? (int) $intent['base_amount_idr']
+            : (int) ($intent['amount_idr'] ?? -1);
+
+        if ($baseAmountIdr !== (int) $group->customer_total_idr) {
+            $intentAmt = $intent['base_amount_idr'] ?? $intent['amount_idr'] ?? 'null';
             throw new Exception("Nominal pembayaran Finance ({$intentAmt}) tidak sesuai dengan total tagihan checkout group ({$group->customer_total_idr}).", 409);
         }
-        $amountIdr = (int) $intent['amount_idr'];
+
+        $gatewayFeeIdr = (int) ($intent['gateway_fee_idr'] ?? 0);
+        $amountIdr = isset($intent['amount_idr']) ? (int) $intent['amount_idr'] : $baseAmountIdr;
+        if ($gatewayFeeIdr < 0 || $amountIdr !== ($baseAmountIdr + $gatewayFeeIdr)) {
+            throw new Exception("Rincian biaya metode pembayaran Finance ({$amountIdr}) tidak valid terhadap total tagihan ({$baseAmountIdr}).", 409);
+        }
 
         if (empty($intent['expires_at'])) {
             throw new Exception('Finance Service tidak mengembalikan waktu kedaluwarsa pembayaran (expires_at).', 502);
@@ -498,14 +520,14 @@ class CheckoutService
         $expiresAt = \Carbon\Carbon::parse($intent['expires_at']);
 
         // Update local projection and order states in single transaction
-        DB::transaction(function () use ($group, $paymentId, $amountIdr, $expiresAt) {
+        DB::transaction(function () use ($group, $paymentId, $baseAmountIdr, $expiresAt) {
             PaymentProjection::updateOrCreate(
                 ['checkout_group_id' => $group->id],
                 [
                     'id' => (string) Str::ulid(),
                     'finance_payment_id' => $paymentId,
                     'payment_status' => 'PENDING',
-                    'amount_idr' => $amountIdr,
+                    'amount_idr' => $baseAmountIdr,
                     'currency' => 'IDR',
                     'expires_at' => $expiresAt,
                     'last_verified_at' => now(),
@@ -545,13 +567,19 @@ class CheckoutService
         return [
             'payment_id' => $paymentId,
             'checkout_group_id' => $group->id,
-            'method' => $method,
+            'method' => $intent['method'] ?? $method,
+            'channel_code' => $intent['channel_code'] ?? $method,
             'provider' => $intent['provider'] ?? 'MOCK_GATEWAY',
+            'provider_reference' => $intent['provider_reference'] ?? null,
             'status' => 'PENDING',
             'amount_idr' => $amountIdr,
+            'base_amount_idr' => $baseAmountIdr,
+            'gateway_fee_idr' => $gatewayFeeIdr,
+            'gateway_fee_snapshot' => $intent['gateway_fee_snapshot'] ?? null,
             'currency' => 'IDR',
             'expires_at' => $expiresAt->toIso8601String(),
             'payment_instruction' => $intent['payment_instruction'] ?? 'Instruksi pembayaran QRIS / Virtual Account.',
+            'is_real_payment' => (bool) ($intent['is_real_payment'] ?? false),
         ];
     }
 

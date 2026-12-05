@@ -3,6 +3,7 @@
 import { useState, useEffect, useCallback, useMemo } from "react";
 import { CartStoreGroup } from "@/types/domain";
 import { profileApi, financeApi, ApiAddress } from "@/lib/servioApi";
+import { useFinanceSyncRefresh } from "@/hooks/useFinanceSyncRefresh";
 import {
   orderBarangApi,
   CheckoutQuoteResponse,
@@ -61,23 +62,20 @@ export function useProductCheckout(
   // Active customer fee policy from CEO Platform Policies (Modul 06 Finance)
   const [activeFeePolicy, setActiveFeePolicy] = useState<CustomerFeePolicyInfo | null>(null);
 
-  useEffect(() => {
-    let isMounted = true;
-    async function fetchActiveFeePolicy() {
-      try {
-        const res = await financeApi.policies.getActiveCustomerFee();
-        if (res && res.data && isMounted) {
-          setActiveFeePolicy(res.data);
-        }
-      } catch (err) {
-        console.warn("Could not load active customer fee policy directly:", err);
+  const fetchActiveFeePolicy = useCallback(async () => {
+    try {
+      const res = await financeApi.policies.getActiveCustomerFee();
+      if (res && res.data) {
+        setActiveFeePolicy(res.data);
       }
+    } catch (err) {
+      console.warn("Could not load active customer fee policy directly:", err);
     }
-    fetchActiveFeePolicy();
-    return () => {
-      isMounted = false;
-    };
   }, []);
+
+  useEffect(() => {
+    void fetchActiveFeePolicy();
+  }, [fetchActiveFeePolicy]);
 
   useEffect(() => {
     if (serverQuote?.customer_fee_policy) {
@@ -224,6 +222,13 @@ export function useProductCheckout(
     }
   }, [selectedAddressId, refreshQuote]);
 
+  const syncPolicyAndQuote = useCallback(() => {
+    void fetchActiveFeePolicy();
+    void refreshQuote();
+  }, [fetchActiveFeePolicy, refreshQuote]);
+
+  useFinanceSyncRefresh(syncPolicyAndQuote);
+
   // Fallback estimates if backend quote is loading
   const rawSubtotal = useMemo(() => {
     return cartGroups.reduce((acc, g) => {
@@ -248,8 +253,17 @@ export function useProductCheckout(
 
   const effectiveFeePolicy = serverQuote?.customer_fee_policy || activeFeePolicy;
 
+  const hasAuthoritativeServerFee =
+    serverQuote?.customer_app_fee_idr !== undefined &&
+    serverQuote?.customer_app_fee_idr !== null &&
+    (serverQuote?.finance_quote_status === "POLICY_APPLIED" || Boolean(serverQuote?.customer_fee_policy));
+
   const customerAppFee = useMemo(() => {
-    if (serverQuote?.customer_app_fee_idr !== undefined && serverQuote.customer_app_fee_idr !== null) {
+    if (
+      hasAuthoritativeServerFee &&
+      serverQuote?.customer_app_fee_idr !== undefined &&
+      serverQuote?.customer_app_fee_idr !== null
+    ) {
       return serverQuote.customer_app_fee_idr;
     }
     if (effectiveFeePolicy) {
@@ -261,16 +275,21 @@ export function useProductCheckout(
         return Math.round((itemsSubtotal * rate) / 100);
       }
     }
-    return 2500;
-  }, [serverQuote, effectiveFeePolicy, itemsSubtotal]);
+    return 0;
+  }, [hasAuthoritativeServerFee, serverQuote, effectiveFeePolicy, itemsSubtotal]);
 
   const feePolicyName = effectiveFeePolicy?.policy_name || "Biaya Layanan Aplikasi";
   const taxAmount = serverQuote ? (serverQuote.tax_idr ?? 0) : 0;
-  const grandTotal = serverQuote
-    ? (serverQuote.customer_grand_total_idr ??
+  const grandTotal = useMemo(() => {
+    if (serverQuote && hasAuthoritativeServerFee) {
+      return (
+        serverQuote.customer_grand_total_idr ??
         (serverQuote as any).estimated_grand_total_idr ??
-        itemsSubtotal + shippingCost + customerAppFee + taxAmount)
-    : itemsSubtotal + shippingCost + customerAppFee + taxAmount;
+        itemsSubtotal + shippingCost + customerAppFee + taxAmount
+      );
+    }
+    return itemsSubtotal + shippingCost + customerAppFee + taxAmount;
+  }, [serverQuote, hasAuthoritativeServerFee, itemsSubtotal, shippingCost, customerAppFee, taxAmount]);
 
   const validateForm = (): { isValid: boolean; error?: string } => {
     if (!deliveryAddress.recipientName.trim()) {

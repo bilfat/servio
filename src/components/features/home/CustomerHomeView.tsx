@@ -2,7 +2,6 @@
 
 import React, { useState, useEffect, useMemo } from "react";
 import Link from "next/link";
-import Image from "next/image";
 import { useRouter } from "next/navigation";
 import { useActiveRole } from "@/context/RoleContext";
 import { useActiveLocation } from "@/context/LocationContext";
@@ -12,11 +11,11 @@ import {
   productsApi,
   publicCatalogApi,
 } from "@/lib/servioApi";
-import { getProductMediaUrl } from "@/types/domain";
 import { orderJasaApi, BackendCustomerOrder } from "@/lib/orderJasaApi";
 import { orderBarangApi } from "@/lib/orderBarangApi";
 import { afterSalesApi, OrderWarrantyEntitlement, CatalogRatingSummaryItem } from "@/lib/afterSalesApi";
 import { ServiceCard, ServiceCardData } from "@/components/features/services/ServiceCard";
+import { ProductCard } from "@/components/features/products/ProductCard";
 import { SPayBalanceCard } from "@/components/features/spay/SPayBalanceCard";
 import { CATEGORY_ICON_MAP } from "@/config/navigation";
 import { CategoryIconRenderer } from "@/components/common/CategoryIconRenderer";
@@ -35,8 +34,6 @@ import {
   Headset,
   ArrowRight,
   CaretRight,
-  Storefront,
-  Star,
   Clock,
   ClipboardText,
   Car,
@@ -153,7 +150,6 @@ export function CustomerHomeView() {
   const [serviceRatings, setServiceRatings] = useState<Record<string, CatalogRatingSummaryItem>>({});
   const [productRatings, setProductRatings] = useState<Record<string, CatalogRatingSummaryItem>>({});
   const [merchantRatings, setMerchantRatings] = useState<Record<string, CatalogRatingSummaryItem>>({});
-  const [failedProductImages, setFailedProductImages] = useState<Record<string, boolean>>({});
 
   // 1. Fetch real active orders from Database
   useEffect(() => {
@@ -387,7 +383,7 @@ export function CustomerHomeView() {
 
   return (
     <div className="w-full bg-white min-h-screen">
-      <div className="max-w-[1600px] w-full mx-auto px-4 sm:px-6 lg:px-8 pt-5 pb-16 space-y-8">
+      <div className="max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 pt-5 pb-16 space-y-8">
         {/* =================================================================
             1. HEADER PERSONAL PELANGGAN (WELCOME BAR & LOKASI AKTIF)
            ================================================================= */}
@@ -836,7 +832,7 @@ export function CustomerHomeView() {
 
           {/* Catalog Items Display (Up to 30 items) */}
           {isLoadingCatalog ? (
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 pt-2">
+            <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-5 pt-2">
               {[1, 2, 3, 4, 5, 6, 7, 8].map((i) => (
                 <div key={i} className="h-64 rounded-2xl bg-white border border-slate-200 animate-pulse" />
               ))}
@@ -844,7 +840,7 @@ export function CustomerHomeView() {
           ) : catalogTab === "JASA" ? (
             <div className="space-y-6 pt-2">
               {services.length > 0 ? (
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+                <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-5">
                   {services.map((service) => (
                     <ServiceCard
                       key={service.id}
@@ -863,6 +859,7 @@ export function CustomerHomeView() {
               <div className="pt-2 flex justify-center">
                 <Link
                   href="/services"
+                  prefetch={false}
                   className="inline-flex items-center gap-2 px-6 py-3 rounded-xl bg-primary hover:bg-primary-dark text-white text-xs sm:text-sm font-bold shadow-xs transition-colors"
                 >
                   <span>Lihat Seluruh Katalog Layanan Jasa</span>
@@ -873,13 +870,8 @@ export function CustomerHomeView() {
           ) : (
             <div className="space-y-6 pt-2">
               {products.length > 0 ? (
-                <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+                <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-5">
                   {products.map((p) => {
-                    const totalStock =
-                      p.totalStock ?? p.variants?.reduce((acc: number, v: any) => acc + (v.stock || 0), 0) ?? 0;
-                    const isOutOfStock = totalStock <= 0;
-                    const mediaSrc = getProductMediaUrl(p.media);
-
                     const mId = p.merchantOrganizationId || p.merchantId || p.merchant?.id;
                     const mRating = mId ? merchantRatings[mId] : null;
                     const mAvg = mRating?.average_rating ?? p.merchantRating ?? 0;
@@ -907,121 +899,20 @@ export function CustomerHomeView() {
                       id: p.merchantOrganizationId || p.merchant?.id,
                     });
 
+                    const categoryLabel =
+                      liveProductCategories.find((c) => c.id === p.categoryId)?.name ||
+                      p.categoryName ||
+                      "Suku Cadang";
+
                     return (
-                      <div
+                      <ProductCard
                         key={p.productId}
-                        className="rounded-2xl border border-slate-200/90 bg-white overflow-hidden shadow-2xs hover:shadow-servio-md hover:border-primary/30 transition-all duration-200 flex flex-col justify-between text-left group"
-                      >
-                        <Link
-                          href={`/products/${p.productId}`}
-                          className="relative h-38 bg-slate-50/90 p-3 flex flex-col justify-between border-b border-slate-100 block"
-                        >
-                          <div className="flex items-center justify-between z-10 gap-1">
-                            <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-white text-slate-700 border border-slate-200 truncate">
-                              {liveProductCategories.find((c) => c.id === p.categoryId)?.name ||
-                                p.categoryName ||
-                                "Suku Cadang"}
-                            </span>
-                            {isOutOfStock ? (
-                              <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-slate-200 text-slate-600 shrink-0">
-                                Habis
-                              </span>
-                            ) : (
-                              <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200 flex items-center gap-0.5 shrink-0">
-                                <CheckCircle size={12} weight="fill" /> Siap
-                              </span>
-                            )}
-                          </div>
-
-                          {mediaSrc && !failedProductImages[p.productId] ? (
-                            <div className="absolute inset-0 overflow-hidden">
-                              <Image
-                                src={mediaSrc}
-                                alt={p.name}
-                                fill
-                                unoptimized
-                                sizes="(max-width: 768px) 50vw, 25vw"
-                                onError={() =>
-                                  setFailedProductImages((prev) => ({
-                                    ...prev,
-                                    [p.productId]: true,
-                                  }))
-                                }
-                                className="object-contain p-4 group-hover:scale-105 transition-transform duration-300"
-                              />
-                            </div>
-                          ) : (
-                            <div className="absolute inset-0 flex items-center justify-center opacity-25 group-hover:scale-105 transition-transform duration-300">
-                              <Package size={48} weight="duotone" className="text-primary" />
-                            </div>
-                          )}
-
-                          <div className="z-10 text-[10px] text-slate-400 truncate">
-                            {p.brandName || "OEM / Original"}
-                          </div>
-                        </Link>
-
-                        <div className="p-3.5 flex-1 flex flex-col justify-between space-y-2.5">
-                          <div className="space-y-1.5">
-                            <div className="flex items-center gap-1.5 flex-wrap">
-                              <span className="inline-flex items-center gap-1 text-[10px] font-bold text-primary bg-sky-50 px-2 py-0.5 rounded-md border border-sky-100 truncate max-w-[130px]">
-                                <Storefront size={11} weight="bold" />
-                                <span className="truncate">{p.merchantName || "Toko Mitra"}</span>
-                              </span>
-                              <span className="inline-flex items-center gap-0.5 text-[10px] font-bold text-emerald-700 bg-emerald-50 px-1.5 py-0.5 rounded-md border border-emerald-200">
-                                <MapPin size={10} weight="fill" />
-                                <span>{distanceStr}</span>
-                              </span>
-                            </div>
-
-                            <Link href={`/products/${p.productId}`}>
-                              <h3 className="text-xs font-bold text-neutral-dark group-hover:text-primary transition-colors line-clamp-2 leading-snug">
-                                {p.name}
-                              </h3>
-                            </Link>
-
-                            <div className="flex items-center justify-between gap-2 pt-0.5">
-                              <span className="text-[10px] text-slate-400">
-                                {p.variantCount || p.variants?.length || 1} Varian
-                              </span>
-                              {combinedAvg !== null ? (
-                                <span className="inline-flex items-center gap-1 text-[10px] font-bold text-amber-700 bg-amber-50 px-1.5 py-0.5 rounded-md border border-amber-200">
-                                  <Star size={11} weight="fill" className="text-amber-400" />
-                                  <span>{combinedAvg.toFixed(1)}</span>
-                                  <span className="text-slate-400 font-normal">({reviewCount})</span>
-                                </span>
-                              ) : (
-                                <span className="text-[10px] text-slate-400">Produk Terkurasi</span>
-                              )}
-                            </div>
-                          </div>
-
-                          <div className="pt-2.5 border-t border-slate-100 flex items-center justify-between gap-2">
-                            <div>
-                              <p className="text-[10px] text-slate-400 font-medium">Harga Resmi</p>
-                              <p className="text-xs sm:text-sm font-bold text-primary leading-tight">
-                                {p.priceRangeFormatted ||
-                                  p.priceDisplay ||
-                                  (p.minPrice !== undefined &&
-                                  p.maxPrice !== undefined &&
-                                  p.minPrice !== p.maxPrice
-                                    ? `Rp${p.minPrice.toLocaleString("id-ID")} - Rp${p.maxPrice.toLocaleString("id-ID")}`
-                                    : p.minPrice
-                                    ? `Rp${p.minPrice.toLocaleString("id-ID")}`
-                                    : "Lihat Detail")}
-                              </p>
-                            </div>
-
-                            <Link
-                              href={`/products/${p.productId}`}
-                              className="p-2 rounded-xl bg-slate-100 text-slate-600 group-hover:bg-primary group-hover:text-white transition-colors"
-                              title="Lihat Detail Produk"
-                            >
-                              <ArrowRight size={14} weight="bold" />
-                            </Link>
-                          </div>
-                        </div>
-                      </div>
+                        product={p}
+                        categoryLabel={categoryLabel}
+                        distanceStr={distanceStr}
+                        ratingAvg={combinedAvg}
+                        reviewCount={reviewCount}
+                      />
                     );
                   })}
                 </div>

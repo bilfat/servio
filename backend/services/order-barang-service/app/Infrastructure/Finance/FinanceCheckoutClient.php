@@ -80,14 +80,18 @@ class FinanceCheckoutClient
                 'Content-Type' => 'application/json',
                 'Accept' => 'application/json',
             ])
-            ->timeout(2.0)
+            ->timeout(max(5.0, $this->timeoutMs / 1000))
             ->get("{$this->baseUrl}/internal/v1/finance/active-customer-fee");
 
             if ($response->successful()) {
                 return $response->json()['data'] ?? null;
             }
+
+            Log::warning('Finance Service returned non-success status for active customer fee policy', [
+                'status' => $response->status(),
+            ]);
         } catch (\Throwable $e) {
-            \Illuminate\Support\Facades\Log::warning("Failed to fetch active customer fee policy from Finance: " . $e->getMessage());
+            Log::warning("Failed to fetch active customer fee policy from Finance: " . $e->getMessage());
         }
 
         return null;
@@ -100,7 +104,8 @@ class FinanceCheckoutClient
         string $checkoutGroupId,
         string $method,
         string $quotePayloadHash,
-        int $orderQuoteRevision = 1
+        int $orderQuoteRevision = 1,
+        bool $forceRefresh = false
     ): array {
         if (empty($this->internalKey)) {
             throw new Exception('Kredensial Finance Service internalKey belum dikonfigurasi.', 500);
@@ -116,6 +121,7 @@ class FinanceCheckoutClient
             'method' => $method,
             'quote_payload_hash' => $quotePayloadHash,
             'order_quote_revision' => $orderQuoteRevision,
+            'force_refresh' => $forceRefresh,
         ]);
 
         if (!$response->successful()) {

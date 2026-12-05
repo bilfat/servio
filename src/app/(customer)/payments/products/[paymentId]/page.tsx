@@ -6,6 +6,7 @@ import { useParams, useRouter, useSearchParams } from "next/navigation";
 import { formatRupiah } from "@/features/order-barang/helpers";
 import { Toast } from "@/components/feedback/Toast";
 import { Modal } from "@/components/ui/Modal";
+import { useFinanceSyncRefresh } from "@/hooks/useFinanceSyncRefresh";
 import {
   QrCode,
   Bank,
@@ -25,6 +26,9 @@ import {
   CircleNotch,
   Info,
   House,
+  X,
+  Check,
+  ArrowsLeftRight,
 } from "@phosphor-icons/react";
 import {
   orderBarangApi,
@@ -58,7 +62,10 @@ function ProductPaymentContent() {
   const [selectedMethod, setSelectedMethod] = useState<"QRIS" | "VA">("QRIS");
   const [selectedBank, setSelectedBank] = useState<BankOption>("BCA");
   const [isSwitchingMethod, setIsSwitchingMethod] = useState(false);
+  const [switchingChannelCode, setSwitchingChannelCode] = useState<string | null>(null);
+  const [isMethodModalOpen, setIsMethodModalOpen] = useState(false);
   const [activeChannels, setActiveChannels] = useState<ActivePaymentChannel[]>([]);
+  const [qrImageError, setQrImageError] = useState(false);
 
   // Modals & toast
   const [toastMessage, setToastMessage] = useState<string | null>(null);
@@ -94,6 +101,7 @@ function ProductPaymentContent() {
             if (finRes.data) {
               const fd = finRes.data as FinancePaymentDetail;
               setFinancePayment(fd);
+              setQrImageError(false);
               if (fd.method === "VA" || fd.channel_code?.startsWith("VA_")) {
                 setSelectedMethod("VA");
                 const bank = (fd.payment_instruction?.bank_code || fd.channel_code?.replace("VA_", "") || "BCA").toUpperCase();
@@ -112,12 +120,31 @@ function ProductPaymentContent() {
           try {
             const intentRes = await orderBarangApi.customer.createPaymentIntent(paymentParam, "QRIS");
             if (intentRes.data) {
-              setPaymentIntent(intentRes.data as PaymentIntentResponse);
+              const createdIntent = intentRes.data as PaymentIntentResponse;
+              setPaymentIntent(createdIntent);
+              setQrImageError(false);
               const updatedProj = await orderBarangApi.customer.getCheckoutPayment(paymentParam);
               if (updatedProj.data) setPaymentProjection(updatedProj.data as PaymentProjectionResponse);
-              if (intentRes.data.payment_id) {
-                const finRes = await financeServiceApi.customer.getPayment(intentRes.data.payment_id);
-                if (finRes.data) setFinancePayment(finRes.data as FinancePaymentDetail);
+              if (createdIntent.payment_id) {
+                const finRes = await financeServiceApi.customer.getPayment(createdIntent.payment_id);
+                if (finRes.data) {
+                  setFinancePayment(finRes.data as FinancePaymentDetail);
+                } else {
+                  setFinancePayment({
+                    payment_id: createdIntent.payment_id,
+                    checkout_group_id: createdIntent.checkout_group_id,
+                    method: createdIntent.method,
+                    channel_code: createdIntent.channel_code,
+                    status: "PENDING",
+                    amount_idr: createdIntent.amount_idr,
+                    base_amount_idr: createdIntent.base_amount_idr,
+                    gateway_fee_idr: createdIntent.gateway_fee_idr,
+                    currency: createdIntent.currency,
+                    expires_at: createdIntent.expires_at,
+                    payment_instruction: createdIntent.payment_instruction,
+                    is_real_payment: createdIntent.is_real_payment,
+                  });
+                }
               }
             }
           } catch (e) {
@@ -138,39 +165,97 @@ function ProductPaymentContent() {
     fetchPaymentData();
   }, [fetchPaymentData]);
 
-  useEffect(() => {
-    financeServiceApi.customer
-      .getActiveChannels()
-      .then((res) => {
-        if (res.data?.channels) {
-          setActiveChannels(res.data.channels);
-        }
-      })
-      .catch(() => {});
-  }, []);
+  const basePayableForChannels =
+    financePayment?.base_amount_idr ??
+    paymentProjection?.amount_idr ??
+    checkoutGroup?.customer_total_idr ??
+    0;
 
-  // Request or update payment intent when method changes
-  const switchPaymentMethod = async (method: "QRIS" | "VA", bank?: BankOption) => {
+  const fetchLiveChannels = useCallback(async () => {
+    try {
+      const res = await financeServiceApi.customer.getActiveChannels(
+        basePayableForChannels > 0 ? basePayableForChannels : undefined
+      );
+      if (res.data?.channels) {
+        setActiveChannels(res.data.channels);
+      }
+    } catch {
+      // Ignore transient network errors on background sync
+    }
+  }, [basePayableForChannels]);
+
+  useEffect(() => {
+    void fetchLiveChannels();
+  }, [fetchLiveChannels]);
+
+  useFinanceSyncRefresh(fetchLiveChannels);
+
+  // Switch payment intent cleanly to another channel (QRIS or VA_*) or refresh QRIS
+  const switchPaymentMethodByChannel = async (
+    channelCode: string,
+    displayLabel?: string,
+    forceRefresh = false
+  ) => {
     if (!checkoutGroup) return;
 
+    const normalized = channelCode.toUpperCase();
+    const nextMethod: "QRIS" | "VA" = normalized.startsWith("VA") ? "VA" : "QRIS";
+    const nextBank = normalized.startsWith("VA_")
+      ? (normalized.replace("VA_", "") as BankOption)
+      : selectedBank;
+
     setIsSwitchingMethod(true);
+    setSwitchingChannelCode(normalized);
     try {
-      const targetBank = bank || selectedBank;
-      const intentMethod = method === "QRIS" ? "QRIS" : `VA_${targetBank}`;
       const res = await orderBarangApi.customer.createPaymentIntent(
         checkoutGroup.id,
-        intentMethod as any
+        normalized as any,
+        forceRefresh
       );
       if (res.data) {
-        setPaymentIntent(res.data as PaymentIntentResponse);
+        const updatedIntent = res.data as PaymentIntentResponse;
+        setPaymentIntent(updatedIntent);
+        setQrImageError(false);
+        setSelectedMethod(nextMethod);
+        if (nextMethod === "VA" && ["BCA", "BRI", "MANDIRI", "BNI", "PERMATA"].includes(nextBank)) {
+          setSelectedBank(nextBank);
+        }
+        if (updatedIntent.payment_id) {
+          try {
+            const finRes = await financeServiceApi.customer.getPayment(updatedIntent.payment_id);
+            if (finRes.data) {
+              setFinancePayment(finRes.data as FinancePaymentDetail);
+            }
+          } catch {
+            setFinancePayment({
+              payment_id: updatedIntent.payment_id,
+              checkout_group_id: updatedIntent.checkout_group_id,
+              method: updatedIntent.method,
+              channel_code: updatedIntent.channel_code || normalized,
+              status: "PENDING",
+              amount_idr: updatedIntent.amount_idr,
+              base_amount_idr: updatedIntent.base_amount_idr,
+              gateway_fee_idr: updatedIntent.gateway_fee_idr,
+              currency: updatedIntent.currency,
+              expires_at: updatedIntent.expires_at,
+              payment_instruction: updatedIntent.payment_instruction,
+              is_real_payment: updatedIntent.is_real_payment,
+            });
+          }
+        }
       }
-      setSelectedMethod(method);
-      if (bank) setSelectedBank(bank);
       await fetchPaymentData(false);
+      setIsMethodModalOpen(false);
+      setToastMessage(
+        forceRefresh
+          ? "Kode QRIS baru berhasil dibuat."
+          : `Metode pembayaran berhasil diganti ke ${displayLabel || normalized}.`
+      );
     } catch (err: any) {
       setToastMessage(err?.message || "Gagal memperbarui metode pembayaran.");
     } finally {
       setIsSwitchingMethod(false);
+      setSwitchingChannelCode(null);
     }
   };
 
@@ -212,11 +297,20 @@ function ProductPaymentContent() {
     return () => clearInterval(interval);
   }, [financePayment, paymentProjection, checkoutGroup, fetchPaymentData]);
 
-  // Countdown timer from authoritative expires_at (LOCKED 6 hours)
+  // Countdown timer from authoritative checkout deadline (6 hours) and QRIS code validity
   const expiresAtString =
-    financePayment?.expires_at || paymentProjection?.expires_at || (checkoutGroup as any)?.finance_expires_at;
+    financePayment?.checkout_expires_at ||
+    (checkoutGroup as any)?.finance_expires_at ||
+    paymentProjection?.expires_at ||
+    financePayment?.expires_at;
+
+  const qrisExpiresAtString =
+    selectedMethod === "QRIS"
+      ? financePayment?.expires_at || paymentIntent?.expires_at
+      : undefined;
 
   const [remainingSeconds, setRemainingSeconds] = useState<number>(6 * 3600);
+  const [qrisRemainingSeconds, setQrisRemainingSeconds] = useState<number>(3600);
 
   useEffect(() => {
     if (!expiresAtString) return;
@@ -233,18 +327,51 @@ function ProductPaymentContent() {
     return () => clearInterval(timer);
   }, [expiresAtString]);
 
-  const formattedCountdown = useMemo(() => {
-    const hours = Math.floor(remainingSeconds / 3600);
-    const minutes = Math.floor((remainingSeconds % 3600) / 60);
-    const seconds = remainingSeconds % 60;
-    return `${String(hours).padStart(2, "0")}:${String(minutes).padStart(2, "0")}:${String(seconds).padStart(2, "0")}`;
-  }, [remainingSeconds]);
+  useEffect(() => {
+    if (!qrisExpiresAtString) return;
+
+    const updateQrisRemaining = () => {
+      const expiry = new Date(qrisExpiresAtString).getTime();
+      const now = Date.now();
+      const diff = Math.max(0, Math.floor((expiry - now) / 1000));
+      setQrisRemainingSeconds(diff);
+    };
+
+    updateQrisRemaining();
+    const timer = setInterval(updateQrisRemaining, 1000);
+    return () => clearInterval(timer);
+  }, [qrisExpiresAtString]);
+
+  const formatCountdown = (totalSeconds: number, alwaysShowHours: boolean): string => {
+    const safeSeconds = Math.max(0, totalSeconds);
+    const hours = Math.floor(safeSeconds / 3600);
+    const minutes = Math.floor((safeSeconds % 3600) / 60);
+    const seconds = safeSeconds % 60;
+    const mm = String(minutes).padStart(2, "0");
+    const ss = String(seconds).padStart(2, "0");
+    if (alwaysShowHours || hours > 0) {
+      return `${String(hours).padStart(2, "0")}:${mm}:${ss}`;
+    }
+    return `${mm}:${ss}`;
+  };
+
+  const formattedCountdown = useMemo(
+    () => formatCountdown(remainingSeconds, true),
+    [remainingSeconds]
+  );
+
+  const formattedQrisCountdown = useMemo(
+    () => formatCountdown(qrisRemainingSeconds, false),
+    [qrisRemainingSeconds]
+  );
 
   // Status flags
   const paymentStatus =
     financePayment?.status || financePayment?.payment_status || paymentProjection?.payment_status || checkoutGroup?.payment_status_projection || "PENDING";
   const isPaid = paymentStatus === "PAID";
-  const isExpired = paymentStatus === "EXPIRED" || remainingSeconds <= 0;
+  const canRegenerateQr = Boolean(financePayment?.can_regenerate_qr ?? (selectedMethod === "QRIS" && remainingSeconds > 0));
+  const isQrisCodeExpired = selectedMethod === "QRIS" && (paymentStatus === "EXPIRED" || qrisRemainingSeconds <= 0) && remainingSeconds > 0;
+  const isExpired = remainingSeconds <= 0 || (paymentStatus === "EXPIRED" && !canRegenerateQr);
   const isFailed = paymentStatus === "FAILED";
   const isCancelled = paymentStatus === "REFUNDED";
 
@@ -317,6 +444,122 @@ function ProductPaymentContent() {
     const calculatedFee = Number(basePayable) - (itemsSubtotal + shippingSubtotal);
     return Math.max(0, calculatedFee);
   }, [basePayable, itemsSubtotal, shippingSubtotal]);
+
+  const activeChannelCode = useMemo(() => {
+    return (
+      financePayment?.channel_code ||
+      paymentIntent?.channel_code ||
+      (selectedMethod === "QRIS" ? "QRIS" : `VA_${selectedBank}`)
+    ).toUpperCase();
+  }, [financePayment, paymentIntent, selectedMethod, selectedBank]);
+
+  const methodPickerOptions = useMemo(() => {
+    if (activeChannels.length > 0) {
+      return activeChannels.map((ch) => {
+        const feeIdr =
+          ch.estimated_fee_idr > 0
+            ? ch.estimated_fee_idr
+            : ch.fee_type === "PERCENTAGE"
+            ? Math.round((Number(basePayable) * ch.fee_percentage) / 100)
+            : ch.fee_fixed_idr;
+        return {
+          code: ch.code.toUpperCase(),
+          name: ch.display_title || ch.name,
+          subtitle: ch.subtitle || "Verifikasi otomatis melalui Midtrans.",
+          category: ch.category,
+          feeType: ch.fee_type,
+          feeFixedIdr: ch.fee_fixed_idr,
+          feePercentage: ch.fee_percentage,
+          estimatedFeeIdr: feeIdr,
+        };
+      });
+    }
+
+    const base = Number(basePayable) || 0;
+    return [
+      {
+        code: "QRIS",
+        name: "QRIS Servio",
+        subtitle: "Scan dari GoPay, OVO, DANA, ShopeePay, LinkAja, atau Mobile Banking.",
+        category: "QRIS",
+        feeType: "PERCENTAGE",
+        feeFixedIdr: 0,
+        feePercentage: 0.78,
+        estimatedFeeIdr: Math.round((base * 0.78) / 100),
+      },
+      {
+        code: "VA_BCA",
+        name: "BCA Virtual Account",
+        subtitle: "Verifikasi otomatis instan melalui m-BCA, myBCA, atau ATM BCA.",
+        category: "VA",
+        feeType: "FIXED",
+        feeFixedIdr: 4440,
+        feePercentage: 0,
+        estimatedFeeIdr: 4440,
+      },
+      {
+        code: "VA_MANDIRI",
+        name: "Mandiri Virtual Account / Bill",
+        subtitle: "Gunakan Kode Perusahaan & Kode Bayar di Livin' by Mandiri atau ATM.",
+        category: "VA",
+        feeType: "FIXED",
+        feeFixedIdr: 4440,
+        feePercentage: 0,
+        estimatedFeeIdr: 4440,
+      },
+      {
+        code: "VA_BRI",
+        name: "BRI Virtual Account",
+        subtitle: "Bayar melalui BRImo, Internet Banking, atau ATM BRI.",
+        category: "VA",
+        feeType: "FIXED",
+        feeFixedIdr: 4440,
+        feePercentage: 0,
+        estimatedFeeIdr: 4440,
+      },
+      {
+        code: "VA_BNI",
+        name: "BNI Virtual Account",
+        subtitle: "Bayar via BNI Mobile Banking, ATM, atau Internet Banking.",
+        category: "VA",
+        feeType: "FIXED",
+        feeFixedIdr: 4440,
+        feePercentage: 0,
+        estimatedFeeIdr: 4440,
+      },
+      {
+        code: "VA_PERMATA",
+        name: "Permata Virtual Account",
+        subtitle: "Mendukung PermataMobile X maupun transfer Virtual Account antar bank.",
+        category: "VA",
+        feeType: "FIXED",
+        feeFixedIdr: 4440,
+        feePercentage: 0,
+        estimatedFeeIdr: 4440,
+      },
+    ];
+  }, [activeChannels, basePayable]);
+
+  const activeChannelMeta = useMemo(() => {
+    return (
+      methodPickerOptions.find((ch) => ch.code === activeChannelCode) || {
+        code: activeChannelCode,
+        name:
+          selectedMethod === "QRIS"
+            ? "QRIS Servio"
+            : `${selectedBank} Virtual Account`,
+        subtitle:
+          selectedMethod === "QRIS"
+            ? "Pembayaran instan lintas e-wallet dan mobile banking."
+            : `Transfer Virtual Account ${selectedBank}.`,
+        category: selectedMethod,
+        feeType: "FIXED",
+        feeFixedIdr: gatewayFeeIdr,
+        feePercentage: 0,
+        estimatedFeeIdr: gatewayFeeIdr,
+      }
+    );
+  }, [methodPickerOptions, activeChannelCode, selectedMethod, selectedBank, gatewayFeeIdr]);
 
   if (isLoading) {
     return (
@@ -739,97 +982,141 @@ function ProductPaymentContent() {
                 </span>
               </div>
 
-              {/* Payment Method Switcher */}
-              <div className="space-y-1.5">
-                <label className="text-xs font-bold text-slate-700 block">
-                  Metode Pembayaran:
-                </label>
-                <div className="grid grid-cols-2 gap-2">
-                  <button
-                    type="button"
-                    onClick={() => switchPaymentMethod("QRIS")}
-                    disabled={isSwitchingMethod}
-                    className={`p-2.5 rounded-xl border text-xs font-bold flex items-center gap-2 transition cursor-pointer ${
-                      selectedMethod === "QRIS"
-                        ? "border-[#0F4C81] bg-sky-50 text-[#0F4C81] ring-1 ring-[#0F4C81]"
-                        : "border-slate-200 hover:bg-slate-50 text-slate-700 bg-white"
-                    }`}
-                  >
-                    <QrCode size={16} weight="duotone" />
-                    <span>QRIS Instant</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => switchPaymentMethod("VA", selectedBank)}
-                    disabled={isSwitchingMethod}
-                    className={`p-2.5 rounded-xl border text-xs font-bold flex items-center gap-2 transition cursor-pointer ${
-                      selectedMethod === "VA"
-                        ? "border-[#0F4C81] bg-sky-50 text-[#0F4C81] ring-1 ring-[#0F4C81]"
-                        : "border-slate-200 hover:bg-slate-50 text-slate-700 bg-white"
-                    }`}
-                  >
-                    <Bank size={16} weight="duotone" />
-                    <span>Virtual Account</span>
-                  </button>
+              {/* Active Payment Method Summary + Ganti Metode Pembayaran */}
+              <div className="rounded-xl border border-slate-200/90 bg-slate-50/70 p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <div className="w-9 h-9 rounded-lg bg-[#0F4C81] text-white flex items-center justify-center shrink-0 shadow-2xs">
+                    {selectedMethod === "QRIS" ? (
+                      <QrCode size={18} weight="bold" />
+                    ) : (
+                      <Bank size={18} weight="bold" />
+                    )}
+                  </div>
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      <span className="text-xs font-bold text-slate-900 truncate">
+                        {activeChannelMeta.name}
+                      </span>
+                      <span className="text-[10px] font-bold text-sky-800 bg-sky-100/80 px-2 py-0.5 rounded-full border border-sky-200/80">
+                        {gatewayFeeIdr > 0
+                          ? `Biaya ${formatRupiah(gatewayFeeIdr)}`
+                          : activeChannelMeta.estimatedFeeIdr > 0
+                          ? `Biaya ${formatRupiah(activeChannelMeta.estimatedFeeIdr)}`
+                          : "Gratis Biaya"}
+                      </span>
+                    </div>
+                    <p className="text-[10px] text-slate-500 truncate mt-0.5">
+                      {activeChannelMeta.subtitle}
+                    </p>
+                  </div>
                 </div>
+
+                <button
+                  type="button"
+                  onClick={() => setIsMethodModalOpen(true)}
+                  disabled={isSwitchingMethod}
+                  className="shrink-0 inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl border border-[#0F4C81]/30 bg-white hover:bg-sky-50 text-[#0F4C81] text-[11px] font-bold transition cursor-pointer shadow-2xs disabled:opacity-60"
+                >
+                  {isSwitchingMethod ? (
+                    <CircleNotch size={14} className="animate-spin" />
+                  ) : (
+                    <ArrowsLeftRight size={14} weight="bold" />
+                  )}
+                  <span>Ganti Metode Pembayaran</span>
+                </button>
               </div>
 
               {/* QRIS Container */}
               {selectedMethod === "QRIS" && (
                 <div className="bg-slate-50/60 rounded-xl border border-slate-200/80 p-4 text-center space-y-2.5">
-                  <div className="w-44 h-44 mx-auto bg-white p-2.5 rounded-xl border border-slate-200 shadow-2xs flex flex-col items-center justify-center overflow-hidden">
-                    {qrUrl ? (
+                  <div className="w-48 h-48 mx-auto bg-white p-2.5 rounded-xl border border-slate-200 shadow-2xs flex flex-col items-center justify-center overflow-hidden">
+                    {qrUrl && !qrImageError ? (
                       <img
                         src={qrUrl}
-                        alt="Kode QR Pembayaran Servio"
+                        alt="Kode QRIS Resmi Midtrans Servio"
+                        onError={() => setQrImageError(true)}
                         className="w-full h-full object-contain"
                       />
                     ) : qrString ? (
                       <img
-                        src={`https://api.qrserver.com/v1/create-qr-code/?size=160x160&data=${encodeURIComponent(qrString)}`}
+                        src={`https://api.qrserver.com/v1/create-qr-code/?size=180x180&data=${encodeURIComponent(qrString)}`}
                         alt="Kode QR Pembayaran Servio"
                         className="w-full h-full object-contain"
                       />
                     ) : (
-                      <QrCode size={115} weight="fill" className="text-slate-800" />
+                      <div className="flex flex-col items-center justify-center text-slate-400 gap-1.5">
+                        <QrCode size={92} weight="duotone" className="text-slate-700" />
+                        <span className="text-[10px] font-medium text-slate-500">
+                          Menunggu QRIS Midtrans...
+                        </span>
+                      </div>
                     )}
                   </div>
-                  <span className="text-[9px] font-bold text-slate-500 uppercase tracking-wider block">
-                    QRIS PEMBAYARAN SERVIO
-                  </span>
-                  <div className="space-y-0.5">
-                    <p className="text-xs font-bold text-slate-800">
-                      Scan kode QRIS di atas dengan aplikasi e-Wallet atau Mobile Banking
-                    </p>
+                  <div className="flex items-center justify-center gap-2 flex-wrap">
+                    <span className="text-[9px] font-bold text-slate-600 uppercase tracking-wider">
+                      {financePayment?.is_real_payment
+                        ? "QRIS RESMI MIDTRANS SANDBOX"
+                        : "QRIS PEMBAYARAN SERVIO"}
+                    </span>
+                    {qrisExpiresAtString && (
+                      <span
+                        className={`text-[10px] font-bold px-2 py-0.5 rounded-full border tabular-nums ${
+                          isQrisCodeExpired
+                            ? "bg-amber-50 text-amber-800 border-amber-200"
+                            : "bg-sky-50 text-[#0F4C81] border-sky-200"
+                        }`}
+                      >
+                        {isQrisCodeExpired
+                          ? "QRIS Kedaluwarsa"
+                          : `Berlaku ${formattedQrisCountdown}`}
+                      </span>
+                    )}
+                  </div>
+                  <div className="space-y-1">
+                    {isQrisCodeExpired ? (
+                      <p className="text-xs font-bold text-amber-700">
+                        Kode QRIS ini telah kedaluwarsa. Klik tombol di bawah untuk membuat QRIS baru.
+                      </p>
+                    ) : (
+                      <p className="text-xs font-bold text-slate-800">
+                        Scan kode QRIS di atas dengan aplikasi e-Wallet atau Mobile Banking
+                      </p>
+                    )}
                     <p className="text-[11px] text-slate-500">
                       Nominal pas: <strong className="text-slate-900 tabular-nums">{formatRupiah(grandTotal)}</strong>
                     </p>
                   </div>
+                  {canRegenerateQr && (
+                    <div className="pt-1">
+                      <button
+                        type="button"
+                        onClick={() => switchPaymentMethodByChannel("QRIS", "QRIS Servio", true)}
+                        disabled={isSwitchingMethod}
+                        className={`inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl text-[11px] font-bold transition cursor-pointer disabled:opacity-60 ${
+                          isQrisCodeExpired
+                            ? "bg-amber-600 hover:bg-amber-700 text-white shadow-xs"
+                            : "border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 shadow-2xs"
+                        }`}
+                      >
+                        <ArrowsClockwise
+                          size={13}
+                          weight="bold"
+                          className={switchingChannelCode === "QRIS" ? "animate-spin" : ""}
+                        />
+                        <span>
+                          {switchingChannelCode === "QRIS"
+                            ? "Membuat Kode QRIS Baru..."
+                            : "Buat Kode QR Baru"}
+                        </span>
+                      </button>
+                    </div>
+                  )}
                 </div>
               )}
 
               {/* VA Container */}
               {selectedMethod === "VA" && (
                 <div className="space-y-2.5">
-                  {/* Bank selector tabs */}
-                  <div className="grid grid-cols-5 gap-1.5">
-                    {(["BCA", "MANDIRI", "BRI", "BNI", "PERMATA"] as const).map((b) => (
-                      <button
-                        key={b}
-                        type="button"
-                        onClick={() => switchPaymentMethod("VA", b)}
-                        disabled={isSwitchingMethod}
-                        className={`py-1.5 px-1.5 rounded-lg border text-[11px] font-bold transition cursor-pointer ${
-                          selectedBank === b
-                            ? "border-[#0F4C81] bg-sky-50 text-[#0F4C81] ring-1 ring-[#0F4C81]"
-                            : "border-slate-200 hover:bg-slate-50 text-slate-700 bg-white"
-                        }`}
-                      >
-                        {b}
-                      </button>
-                    ))}
-                  </div>
 
                   {isMandiriBill ? (
                     <div className="p-3 rounded-xl bg-slate-50/70 border border-slate-200 space-y-2">
@@ -965,6 +1252,116 @@ function ProductPaymentContent() {
           </div>
         </div>
       </div>
+
+      {/* PAYMENT METHOD SWITCHER MODAL (OPSI 1) */}
+      {isMethodModalOpen && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-900/40 backdrop-blur-xs flex items-center justify-center p-4"
+          onClick={() => !isSwitchingMethod && setIsMethodModalOpen(false)}
+        >
+          <div
+            className="bg-white rounded-3xl max-w-lg w-full p-5 sm:p-6 shadow-xl border border-slate-200 space-y-4 max-h-[88vh] flex flex-col"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start justify-between gap-3 pb-3 border-b border-slate-100">
+              <div>
+                <h3 className="text-base font-bold font-display text-slate-900">
+                  Ganti Metode Pembayaran
+                </h3>
+                <p className="text-xs text-slate-500 mt-0.5 leading-relaxed">
+                  Pilih kanal baru di bawah untuk memperbarui instruksi QR/VA Midtrans dan biaya metodenya.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsMethodModalOpen(false)}
+                disabled={isSwitchingMethod}
+                className="w-8 h-8 rounded-full border border-slate-200 text-slate-500 hover:bg-slate-50 flex items-center justify-center cursor-pointer shrink-0 disabled:opacity-50"
+                aria-label="Tutup modal ganti metode"
+              >
+                <X size={16} weight="bold" />
+              </button>
+            </div>
+
+            <div className="space-y-2 overflow-y-auto pr-1 flex-1">
+              {methodPickerOptions.map((ch) => {
+                const isCurrent = ch.code === activeChannelCode;
+                const isUpdatingThis = switchingChannelCode === ch.code;
+                const estimatedTotal = Number(basePayable) + ch.estimatedFeeIdr;
+                return (
+                  <button
+                    key={ch.code}
+                    type="button"
+                    disabled={isSwitchingMethod || isCurrent}
+                    onClick={() => switchPaymentMethodByChannel(ch.code, ch.name)}
+                    className={`w-full text-left p-3.5 rounded-2xl border transition flex items-center justify-between gap-3 ${
+                      isCurrent
+                        ? "border-[#0F4C81] bg-sky-50/70 ring-1 ring-[#0F4C81]/30 cursor-default"
+                        : "border-slate-200 hover:border-[#0F4C81]/60 hover:bg-slate-50/80 bg-white cursor-pointer"
+                    } disabled:opacity-75`}
+                  >
+                    <div className="flex items-center gap-3 min-w-0">
+                      <div
+                        className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${
+                          isCurrent
+                            ? "bg-[#0F4C81] text-white"
+                            : "bg-slate-100 text-slate-700"
+                        }`}
+                      >
+                        {ch.category === "QRIS" ? (
+                          <QrCode size={18} weight="bold" />
+                        ) : (
+                          <Bank size={18} weight="bold" />
+                        )}
+                      </div>
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <span className="text-xs font-bold text-slate-900">
+                            {ch.name}
+                          </span>
+                          {isCurrent && (
+                            <span className="inline-flex items-center gap-1 text-[10px] font-bold text-[#0F4C81] bg-white px-2 py-0.5 rounded-full border border-[#0F4C81]/30">
+                              <Check size={10} weight="bold" />
+                              Aktif
+                            </span>
+                          )}
+                        </div>
+                        <p className="text-[11px] text-slate-500 truncate mt-0.5">
+                          {ch.subtitle}
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="text-right shrink-0 space-y-0.5">
+                      {isUpdatingThis ? (
+                        <div className="flex items-center gap-1 text-[11px] font-bold text-[#0F4C81]">
+                          <CircleNotch size={14} className="animate-spin" />
+                          <span>Memproses...</span>
+                        </div>
+                      ) : (
+                        <>
+                          <span className="text-xs font-bold text-slate-800 block tabular-nums">
+                            {ch.estimatedFeeIdr > 0
+                              ? ch.feeType === "PERCENTAGE"
+                                ? `${formatRupiah(ch.estimatedFeeIdr)} (${ch.feePercentage}%)`
+                                : formatRupiah(ch.estimatedFeeIdr)
+                              : "Gratis"}
+                          </span>
+                          {basePayable > 0 && (
+                            <span className="text-[10px] text-slate-400 block tabular-nums">
+                              Total {formatRupiah(estimatedTotal)}
+                            </span>
+                          )}
+                        </>
+                      )}
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* CANCEL MODAL */}
       {isCancelModalOpen && (

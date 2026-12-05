@@ -31,11 +31,7 @@ class CustomerPaymentController extends Controller
             return ApiResponse::error('FORBIDDEN_PAYMENT_ACCESS', 'Anda tidak memiliki akses ke tagihan pembayaran ini.', 403);
         }
 
-        // Auto-expire check
-        if ($payment->status === 'PENDING' && $payment->expires_at && now()->gte($payment->expires_at)) {
-            $payment->update(['status' => 'EXPIRED', 'is_active' => false]);
-            $payment->checkout?->update(['status' => 'EXPIRED']);
-        }
+        $this->expireIfPastDeadline($payment);
 
         return ApiResponse::success($this->formatCustomerPayment($payment));
     }
@@ -83,9 +79,8 @@ class CustomerPaymentController extends Controller
                     actorUserId: $actor?->actorId ?? 'CUSTOMER_SYNC'
                 );
             }
-        } elseif ($payment->status === 'PENDING' && $payment->expires_at && now()->gte($payment->expires_at)) {
-            $payment->update(['status' => 'EXPIRED', 'is_active' => false]);
-            $payment->checkout?->update(['status' => 'EXPIRED']);
+        } else {
+            $this->expireIfPastDeadline($payment);
         }
 
         $payment->refresh()->load('checkout');
@@ -108,9 +103,22 @@ class CustomerPaymentController extends Controller
             ? (int) $payment->base_amount_idr
             : max(0, (int) $payment->amount_idr - $gatewayFeeIdr);
 
+        $checkout = $payment->checkout;
+        $checkoutDeadline = $checkout
+            ? ($checkout->quoted_at ?? $checkout->created_at ?? now())
+                ->copy()
+                ->addHours((int) config('finance.payment_expiry_hours', 6))
+            : null;
+        $canRegenerateQr = ($payment->method === 'QRIS'
+            && $checkout !== null
+            && $checkout->status !== 'PAID'
+            && $checkout->status !== 'CANCELLED'
+            && $checkoutDeadline !== null
+            && now()->lt($checkoutDeadline));
+
         return [
             'payment_id' => $payment->id,
-            'checkout_group_id' => $payment->checkout->checkout_group_id ?? null,
+            'checkout_group_id' => $checkout?->checkout_group_id,
             'method' => $payment->method,
             'channel_code' => $payment->channel_code ?? ($payment->method === 'QRIS' ? 'QRIS' : 'VA_BCA'),
             'provider' => $isRealGateway ? 'SERVIO_GATEWAY' : ($payment->provider ?? 'MOCK'),
@@ -122,6 +130,8 @@ class CustomerPaymentController extends Controller
             'gateway_fee_snapshot' => $payment->gateway_fee_snapshot,
             'currency' => $payment->currency,
             'expires_at' => $payment->expires_at?->toIso8601String(),
+            'checkout_expires_at' => $checkoutDeadline?->toIso8601String(),
+            'can_regenerate_qr' => $canRegenerateQr,
             'paid_at' => $payment->paid_at?->toIso8601String(),
             'email_receipt_status' => $payment->email_receipt_status,
             'email_receipt_sent_at' => $payment->email_receipt_sent_at?->toIso8601String(),
@@ -131,6 +141,27 @@ class CustomerPaymentController extends Controller
                 ? 'Diproses melalui sistem pembayaran otomatis Servio Sandbox.'
                 : 'SIMULASI PEMBAYARAN MOCK - Tidak melibatkan dana nyata perbankan.',
         ];
+    }
+
+    private function expireIfPastDeadline(PaymentIntent $payment): void
+    {
+        if ($payment->status !== 'PENDING' || !$payment->expires_at || now()->lt($payment->expires_at)) {
+            return;
+        }
+
+        $payment->update(['status' => 'EXPIRED', 'is_active' => false]);
+
+        $checkout = $payment->checkout;
+        if ($checkout) {
+            $checkoutDeadline = ($checkout->quoted_at ?? $checkout->created_at ?? now())
+                ->copy()
+                ->addHours((int) config('finance.payment_expiry_hours', 6));
+
+            $isEarlyMidtransQris = ($payment->provider === 'MIDTRANS' && $payment->method === 'QRIS' && now()->lt($checkoutDeadline));
+            if (!$isEarlyMidtransQris) {
+                $checkout->update(['status' => 'EXPIRED']);
+            }
+        }
     }
 
     public function receipt(Request $request, string $paymentId): JsonResponse

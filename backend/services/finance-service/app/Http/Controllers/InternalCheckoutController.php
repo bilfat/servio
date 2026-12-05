@@ -111,7 +111,8 @@ class InternalCheckoutController extends Controller
             checkoutGroupId: $checkoutGroupId,
             method: $data['method'],
             quotePayloadHash: $data['quote_payload_hash'],
-            orderQuoteRevision: $data['order_quote_revision'] ?? 1
+            orderQuoteRevision: $data['order_quote_revision'] ?? 1,
+            forceRefresh: (bool) ($data['force_refresh'] ?? false)
         );
 
         return ApiResponse::success([

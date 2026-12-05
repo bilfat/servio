@@ -367,4 +367,77 @@ class MidtransCoreApiIntegrationTest extends TestCase
             ])
             ->assertStatus(422);
     }
+
+    public function test_qris_wib_expiry_and_regeneration_within_checkout_window(): void
+    {
+        $this->enableSandboxGateway();
+        $quote = $this->createOrderQuote('CHK-QRIS-REGEN-01', 'MORD-QR-1', 'CUST-QR-01');
+
+        Http::fake([
+            'https://api.sandbox.midtrans.com/v2/charge' => Http::sequence()
+                ->push([
+                    'status_code' => '201',
+                    'transaction_id' => 'tx-qris-1',
+                    'transaction_status' => 'pending',
+                    'payment_type' => 'qris',
+                    'qr_string' => '00020101021226-QR-ONE',
+                    'actions' => [['name' => 'generate-qr-code', 'method' => 'GET', 'url' => 'https://api.sandbox.midtrans.com/v2/qris/tx-qris-1/qr-code']],
+                    'transaction_time' => '2026-12-05 19:00:00',
+                    'expiry_time' => '2026-12-05 20:00:00',
+                ], 200)
+                ->push([
+                    'status_code' => '201',
+                    'transaction_id' => 'tx-qris-2',
+                    'transaction_status' => 'pending',
+                    'payment_type' => 'qris',
+                    'qr_string' => '00020101021226-QR-TWO',
+                    'actions' => [['name' => 'generate-qr-code', 'method' => 'GET', 'url' => 'https://api.sandbox.midtrans.com/v2/qris/tx-qris-2/qr-code']],
+                    'transaction_time' => '2026-12-05 20:05:00',
+                    'expiry_time' => '2026-12-05 21:05:00',
+                ], 200),
+            'https://api.sandbox.midtrans.com/v2/*/status' => Http::response([
+                'status_code' => '407',
+                'transaction_id' => 'tx-qris-1',
+                'transaction_status' => 'expire',
+                'gross_amount' => '113881.00',
+            ], 200),
+            'https://api.sandbox.midtrans.com/v2/*/cancel' => Http::response(['status_code' => '200'], 200),
+        ]);
+
+        // 1. Issue first QRIS: WIB duration 60m must resolve near now + 60m (no +7h UTC drift)
+        $firstRes = $this->withHeaders($this->internalHeaders())
+            ->postJson("/internal/v1/finance/checkouts/{$quote['checkout_group_id']}/payment-intents", [
+                'method' => 'QRIS',
+                'quote_payload_hash' => $quote['payload_hash'],
+            ]);
+
+        $firstRes->assertStatus(201);
+        $firstPaymentId = $firstRes->json('data.payment_id');
+        $firstIntent = PaymentIntent::findOrFail($firstPaymentId);
+        $diffMinutes = $firstIntent->issued_at->diffInMinutes($firstIntent->expires_at);
+        $this->assertEqualsWithDelta(60, $diffMinutes, 1);
+
+        // 2. Sync reports early QRIS expire from Midtrans while 6h checkout window is still open
+        $syncRes = $this->withHeaders($this->customerHeaders('CUST-QR-01'))
+            ->postJson("/api/v1/finance/payments/{$firstPaymentId}/sync-status");
+
+        $syncRes->assertStatus(200)
+            ->assertJsonPath('data.status', 'EXPIRED')
+            ->assertJsonPath('data.can_regenerate_qr', true);
+
+        // Checkout must remain PAYMENT_PENDING so customer can regenerate QRIS
+        $this->assertSame('PAYMENT_PENDING', $firstIntent->checkout->fresh()->status);
+
+        // 3. Force refresh generates a brand new QRIS intent cleanly
+        $regenRes = $this->withHeaders($this->internalHeaders())
+            ->postJson("/internal/v1/finance/checkouts/{$quote['checkout_group_id']}/payment-intents", [
+                'method' => 'QRIS',
+                'quote_payload_hash' => $quote['payload_hash'],
+                'force_refresh' => true,
+            ]);
+
+        $regenRes->assertStatus(201)
+            ->assertJsonPath('data.payment_instruction.qr_url', 'https://api.sandbox.midtrans.com/v2/qris/tx-qris-2/qr-code');
+        $this->assertNotSame($firstPaymentId, $regenRes->json('data.payment_id'));
+    }
 }

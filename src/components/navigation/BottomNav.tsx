@@ -120,6 +120,7 @@ export function BottomNav({ orderBadgeCount, cartBadgeCount }: BottomNavProps) {
             <Link
               key={item.href}
               href={item.href}
+              prefetch={false}
               className={`relative flex flex-col items-center justify-center min-w-[56px] min-h-[44px] px-2 py-1 rounded-xl transition-all ${
                 isActive
                   ? "text-primary font-bold scale-105"

@@ -28,6 +28,7 @@ import {
 import { PageHeader } from "@/components/layout/PageHeader";
 import { Button } from "@/components/ui/Button";
 import { Modal } from "@/components/ui/Modal";
+import { notifyFinanceConfigChanged } from "@/hooks/useFinanceSyncRefresh";
 
 // 5 Canonical Tabs per Finance V3 Final Locked Plan
 type PolicyTab = "active" | "draft" | "scheduled" | "history" | "inactive";
@@ -321,6 +322,7 @@ export default function CeoPlatformPoliciesPage() {
           version_id: res.data?.version_id,
           effective_from: null,
         });
+        notifyFinanceConfigChanged();
         setToastMessage({
           type: "success",
           text: `Aturan '${newPolicyName}' berhasil dibuat dan langsung AKTIF.`,
@@ -358,6 +360,7 @@ export default function CeoPlatformPoliciesPage() {
         version_id: selectedForPublish.version.id,
         effective_from: effectiveFrom,
       });
+      notifyFinanceConfigChanged();
 
       setToastMessage({
         type: "success",

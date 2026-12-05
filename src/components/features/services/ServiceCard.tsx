@@ -104,12 +104,13 @@ export function ServiceCard({
 
   return (
     <div
-      className={`rounded-2xl border border-slate-200/90 bg-white overflow-hidden shadow-servio-xs hover:shadow-servio-md hover:border-primary/40 transition-all duration-200 flex flex-col font-body text-left group ${className}`}
+      className={`w-full max-w-[340px] mx-auto sm:max-w-none rounded-2xl border border-slate-200/90 bg-white overflow-hidden shadow-servio-xs hover:shadow-servio-md hover:border-primary/40 transition-all duration-200 flex flex-col font-body text-left group ${className}`}
     >
       {/* Thumbnail Header */}
       <Link
         href={`/services/${service.id}`}
-        className="block relative h-44 bg-gradient-to-br from-sky-50 via-sky-100 to-slate-100 p-3.5 flex flex-col justify-between overflow-hidden cursor-pointer"
+        prefetch={false}
+        className="block relative h-44 bg-gradient-to-br from-sky-50 via-sky-100 to-slate-100 p-3.5 flex flex-col justify-between overflow-hidden cursor-pointer shrink-0"
       >
         {/* Real Thumbnail Image */}
         {service.thumbnailUrl && !imageError ? (
@@ -127,13 +128,10 @@ export function ServiceCard({
         )}
 
         {/* Gradient shadow overlay for readable badges */}
-        <div className="absolute inset-0 bg-gradient-to-t from-black/55 via-transparent to-black/35 pointer-events-none" />
+        <div className="absolute inset-0 bg-gradient-to-t from-black/55 via-transparent to-black/25 pointer-events-none" />
 
-        {/* Top Badges Row */}
-        <div className="flex items-center justify-between z-10 gap-2">
-          <span className="text-[10px] font-bold px-2.5 py-1 rounded-full bg-white/95 text-slate-800 shadow-xs backdrop-blur-xs font-display truncate max-w-[180px] border border-white/60">
-            {service.category}
-          </span>
+        {/* Top Row: Warranty pill cleanly separated from category (category moves to card body so it never clips) */}
+        <div className="flex items-center justify-end z-10 gap-2">
           {Boolean(service.warrantyEnabled || (service.warrantyDays || 0) > 0) && (
             <span className="text-[10px] font-bold px-2.5 py-1 rounded-full bg-emerald-50/95 text-emerald-800 border border-emerald-300 flex items-center gap-1 shrink-0 shadow-2xs backdrop-blur-xs">
               <ShieldCheck size={12} weight="fill" className="text-emerald-600" />
@@ -144,7 +142,6 @@ export function ServiceCard({
 
         {/* Bottom Badges in Image (Survey Fee & GPS Distance) */}
         <div className="z-10 flex items-center justify-between gap-1.5 flex-wrap">
-          {/* Survey fee badge */}
           {isFreeSurvey ? (
             <span className="inline-flex items-center gap-1 text-[10px] font-bold text-emerald-800 bg-emerald-50/95 backdrop-blur-xs px-2.5 py-0.5 rounded-md border border-emerald-300 shadow-2xs">
               <CheckCircle size={12} weight="fill" className="text-emerald-600 shrink-0" />
@@ -160,10 +157,9 @@ export function ServiceCard({
             </span>
           )}
 
-          {/* GPS Distance Badge */}
           {service.distance && (
             <span
-              className="inline-flex items-center gap-1 text-[10px] font-bold text-emerald-800 bg-white/95 backdrop-blur-xs px-2 py-0.5 rounded-md border border-emerald-300 shadow-2xs shrink-0"
+              className="inline-flex items-center gap-1 text-[10px] font-bold text-emerald-800 bg-white/95 backdrop-blur-xs px-2 py-0.5 rounded-md border border-emerald-300 shadow-2xs shrink-0 whitespace-nowrap"
               title={`Jarak mitra dari lokasi GPS Anda: ${service.distance}`}
             >
               <MapPin size={11} weight="fill" className="text-emerald-600 shrink-0" />
@@ -174,36 +170,44 @@ export function ServiceCard({
       </Link>
 
       {/* Body Content */}
-      <div className="p-3.5 flex-1 flex flex-col justify-between space-y-2.5">
+      <div className="p-4 flex-1 flex flex-col justify-between gap-3">
         <div className="space-y-2">
-          {/* Title */}
+          {/* Category Badge (full text, wraps cleanly without clipping) */}
+          <div className="flex items-center justify-between gap-1.5 flex-wrap">
+            <span className="text-[11px] font-semibold px-2.5 py-0.5 rounded-full bg-sky-50 text-[#0F4C81] border border-sky-200/80 leading-snug">
+              {service.category}
+            </span>
+          </div>
+
+          {/* Full Service Title (never clipped) */}
           <Link
             href={`/services/${service.id}`}
-            className="text-sm font-bold font-display text-slate-900 group-hover:text-primary transition-colors line-clamp-2 leading-snug block"
+            prefetch={false}
+            className="text-[13px] sm:text-sm font-bold font-display text-slate-900 group-hover:text-primary transition-colors leading-snug break-words block"
           >
             {service.title}
           </Link>
 
-          {/* Provider / Toko Info: Logo Toko + Nama Provider Jasa + Provider Rating */}
-          <div className="flex items-center justify-between gap-1.5 bg-slate-50 border border-slate-100 rounded-lg px-2 py-1 text-xs">
+          {/* Provider Info (full name wraps cleanly alongside Resmi badge) */}
+          <div className="flex items-center justify-between gap-1.5 flex-wrap bg-slate-50 border border-slate-100 rounded-xl px-2.5 py-1.5 text-xs">
             <Link
               href={service.providerId ? `/providers/${service.providerId}` : "#"}
+              prefetch={false}
               className="flex items-center gap-1.5 min-w-0 flex-1 hover:text-primary transition-colors"
               title={`Penyedia Jasa: ${service.providerName}`}
             >
               <Storefront size={14} weight="duotone" className="text-primary shrink-0" />
-              <span className="text-xs font-bold text-slate-800 truncate">
+              <span className="text-xs font-bold text-slate-800 leading-tight break-words">
                 {service.providerName && service.providerName !== "Penyedia Jasa"
                   ? service.providerName
                   : "Mitra Resmi SERVIO"}
               </span>
             </Link>
 
-            {/* Provider Verification Badge (Rating digabung pada card utama) */}
             {service.isVerifiedProvider ? (
               <span
                 title="Mitra Resmi Terverifikasi SERVIO"
-                className="inline-flex items-center gap-0.5 text-[9px] font-bold text-emerald-800 bg-emerald-50 px-1.5 py-0.5 rounded border border-emerald-200 shrink-0"
+                className="inline-flex items-center gap-0.5 text-[9px] font-bold text-emerald-800 bg-emerald-50 px-1.5 py-0.5 rounded border border-emerald-200 shrink-0 whitespace-nowrap"
               >
                 <ShieldCheck size={10} weight="fill" className="text-emerald-600 shrink-0" />
                 <span>Resmi</span>
@@ -211,11 +215,11 @@ export function ServiceCard({
             ) : null}
           </div>
 
-          {/* Meta Info: Duration & Single Unified Average Rating */}
+          {/* Meta Info: Duration & Unified Rating */}
           <div className="flex items-center justify-between gap-1.5 flex-wrap pt-0.5">
             {durationStr ? (
-              <span className="inline-flex items-center gap-1 text-[10px] font-semibold text-slate-600 bg-slate-100 px-2 py-0.5 rounded-md">
-                <Clock size={11} weight="bold" className="text-slate-500" />
+              <span className="inline-flex items-center gap-1 text-[10px] font-semibold text-slate-600 bg-slate-100 px-2 py-0.5 rounded-md whitespace-nowrap">
+                <Clock size={11} weight="bold" className="text-slate-500 shrink-0" />
                 <span>Pengerjaan: {durationStr}</span>
               </span>
             ) : (
@@ -223,7 +227,7 @@ export function ServiceCard({
             )}
             {combinedRating !== null ? (
               <span
-                className="inline-flex items-center gap-1 text-[10px] font-bold text-amber-700 bg-amber-50 px-1.5 py-0.5 rounded-md border border-amber-200"
+                className="inline-flex items-center gap-1 text-[10px] font-bold text-amber-700 bg-amber-50 px-2 py-0.5 rounded-md border border-amber-200 whitespace-nowrap"
                 title={
                   hasServiceRating && hasProviderRating
                     ? `Rating rata-rata: ${combinedRating.toFixed(1)} (Layanan: ${(service.rating ?? 0).toFixed(1)} & Penyedia: ${(service.providerRating ?? 0).toFixed(1)})`
@@ -232,15 +236,15 @@ export function ServiceCard({
                     : `Rating penyedia: ${(service.providerRating ?? 0).toFixed(1)} (${service.providerReviewCount} ulasan)`
                 }
               >
-                <Star size={11} weight="fill" className="text-amber-400" />
+                <Star size={11} weight="fill" className="text-amber-400 shrink-0" />
                 <span>{combinedRating.toFixed(1)}</span>
-                <span className="text-slate-400 font-normal">
+                <span className="text-slate-500 font-normal">
                   ({reviewCountDisplay} penilaian)
                 </span>
               </span>
             ) : (
-              <span className="inline-flex items-center gap-1 text-[10px] text-slate-400">
-                <Star size={11} className="text-slate-300" />
+              <span className="inline-flex items-center gap-1 text-[10px] text-slate-400 whitespace-nowrap">
+                <Star size={11} className="text-slate-300 shrink-0" />
                 <span>Belum ada penilaian</span>
               </span>
             )}
@@ -248,12 +252,12 @@ export function ServiceCard({
         </div>
 
         {/* Pricing & CTA */}
-        <div className="pt-2.5 border-t border-slate-100 flex items-center justify-between gap-2">
+        <div className="pt-3 border-t border-slate-100 flex items-end justify-between gap-2.5">
           <div className="min-w-0 flex-1">
-            <p className="text-[9px] text-slate-400 font-medium uppercase tracking-wider">
+            <p className="text-[10px] text-slate-400 font-semibold uppercase tracking-wider">
               {isRange ? "Rentang Biaya" : "Mulai Dari"}
             </p>
-            <p className="text-[11px] sm:text-xs font-bold font-display text-[#0F4C81] leading-snug">
+            <p className="text-[13px] sm:text-sm font-bold font-display text-[#0F4C81] tabular-nums leading-snug break-words">
               {isRange
                 ? `${formatRupiah(minPrice)} – ${formatRupiah(maxPrice)}`
                 : formatRupiah(minPrice)}
@@ -262,16 +266,17 @@ export function ServiceCard({
 
           <Link
             href={`/services/${service.id}`}
+            prefetch={false}
             onClick={(e) => {
               if (onBook) {
                 e.preventDefault();
                 onBook(service.id);
               }
             }}
-            className="px-2.5 py-1.5 rounded-lg bg-primary hover:bg-primary-dark text-white text-[11px] font-bold transition-all shadow-servio-xs flex items-center gap-1 min-h-[30px] shrink-0 cursor-pointer active:scale-95 group/btn"
+            className="px-3 py-2 rounded-xl bg-primary hover:bg-primary-dark text-white text-[11px] font-bold transition-all shadow-servio-xs inline-flex items-center gap-1 shrink-0 whitespace-nowrap cursor-pointer active:scale-95 group/btn"
           >
-            <span>Detail Layanan</span>
-            <ArrowRight size={12} weight="bold" className="group-hover/btn:translate-x-0.5 transition-transform" />
+            <span>Detail</span>
+            <ArrowRight size={13} weight="bold" className="group-hover/btn:translate-x-0.5 transition-transform" />
           </Link>
         </div>
       </div>
