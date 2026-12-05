@@ -115,7 +115,7 @@ class FinanceServiceClient implements FinanceServiceClientInterface
             ])
             ->timeout($this->timeoutMs / 1000)
             ->post("{$this->baseUrl}/internal/v1/finance/checkouts/{$checkoutGroupId}/payment-intents", [
-                'method' => in_array($method, ['QRIS', 'VA', 'MOCK_QRIS', 'MOCK_VA', 'MOCK_VA_BCA', 'MOCK_VA_BRI', 'MOCK_VA_BNI', 'MOCK_VA_MANDIRI', 'MOCK_VA_PERMATA'], true) ? $method : 'QRIS',
+                'method' => in_array($method, ['QRIS', 'VA', 'VA_BCA', 'VA_BNI', 'VA_BRI', 'VA_MANDIRI', 'VA_PERMATA', 'MOCK_QRIS', 'MOCK_VA', 'MOCK_VA_BCA', 'MOCK_VA_BRI', 'MOCK_VA_BNI', 'MOCK_VA_MANDIRI', 'MOCK_VA_PERMATA'], true) ? $method : 'QRIS',
                 'quote_payload_hash' => $payloadHash,
                 'order_quote_revision' => 1,
             ]);
@@ -400,5 +400,46 @@ class FinanceServiceClient implements FinanceServiceClientInterface
             Log::warning("FinanceServiceClient: Error releasing held fund for {$merchantOrderId}: {$e->getMessage()}");
             return false;
         }
+    }
+
+    /**
+     * Switch/re-issue an active pending Payment Intent on an existing Finance checkout group.
+     */
+    public function switchCheckoutPaymentIntent(string $checkoutGroupId, string $method): array
+    {
+        $checkoutRes = Http::withHeaders([
+            'X-Internal-Service-Key' => (string) $this->internalKey,
+            'Accept' => 'application/json',
+        ])
+        ->timeout($this->timeoutMs / 1000)
+        ->get("{$this->baseUrl}/internal/v1/finance/checkouts/{$checkoutGroupId}");
+
+        if (!$checkoutRes->successful()) {
+            throw new HttpException($checkoutRes->status(), 'Data tagihan checkout jasa pada layanan keuangan tidak ditemukan.');
+        }
+
+        $checkoutData = $checkoutRes->json('data') ?? [];
+        $payloadHash = (string) ($checkoutData['checkout_payload_hash'] ?? '');
+        if ($payloadHash === '') {
+            throw new HttpException(502, 'Hash tagihan checkout tidak valid.');
+        }
+
+        $intentRes = Http::withHeaders([
+            'X-Internal-Service-Key' => (string) $this->internalKey,
+            'Content-Type' => 'application/json',
+            'Accept' => 'application/json',
+        ])
+        ->timeout($this->timeoutMs / 1000)
+        ->post("{$this->baseUrl}/internal/v1/finance/checkouts/{$checkoutGroupId}/payment-intents", [
+            'method' => $method,
+            'quote_payload_hash' => $payloadHash,
+            'order_quote_revision' => 1,
+        ]);
+
+        if (!$intentRes->successful()) {
+            throw new HttpException($intentRes->status() >= 500 ? 503 : $intentRes->status(), 'Gagal mengganti metode pembayaran ke layanan keuangan.');
+        }
+
+        return $intentRes->json('data') ?? [];
     }
 }

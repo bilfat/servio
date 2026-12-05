@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace App\Http\Controllers;
 
+use App\Domain\Finance\Payments\MidtransCoreApiClient;
+use App\Domain\Finance\Payments\PaymentVerificationService;
 use App\Models\FinanceCheckout;
 use App\Models\PaymentIntent;
 use App\Models\RefundTransaction;
@@ -35,20 +37,100 @@ class CustomerPaymentController extends Controller
             $payment->checkout?->update(['status' => 'EXPIRED']);
         }
 
-        return ApiResponse::success([
+        return ApiResponse::success($this->formatCustomerPayment($payment));
+    }
+
+    /**
+     * Actively synchronize status from Core API for PENDING payments.
+     */
+    public function syncStatus(
+        Request $request,
+        string $paymentId,
+        MidtransCoreApiClient $midtransClient,
+        PaymentVerificationService $verificationService
+    ): JsonResponse {
+        $actor = AuthenticatedActor::fromRequest($request);
+        $payment = PaymentIntent::with('checkout')->find($paymentId);
+
+        if (!$payment) {
+            return ApiResponse::error('PAYMENT_NOT_FOUND', 'Tagihan pembayaran tidak ditemukan.', 404);
+        }
+
+        if ($actor && !$actor->isFinanceOps() && !$actor->isAdmin() && !$actor->isCeo() && $payment->checkout && $payment->checkout->customer_id !== $actor->actorId) {
+            return ApiResponse::error('FORBIDDEN_PAYMENT_ACCESS', 'Anda tidak memiliki akses ke tagihan pembayaran ini.', 403);
+        }
+
+        if ($payment->status === 'PAID') {
+            return ApiResponse::success(array_merge($this->formatCustomerPayment($payment), [
+                'synced' => true,
+                'sync_message' => 'Pembayaran telah tercatat lunas.',
+            ]));
+        }
+
+        if ($payment->provider === 'MIDTRANS' && $midtransClient->isEnabled() && !empty($payment->provider_reference)) {
+            $statusResult = $midtransClient->getStatus($payment->provider_reference);
+            $outcome = $statusResult['outcome'] ?? 'PENDING';
+
+            if (in_array($outcome, ['PAID', 'FAILED', 'EXPIRED'], true)) {
+                $txId = $statusResult['transaction_id'] ?? ('SYNC_' . $payment->provider_reference);
+                $txStatus = strtoupper((string) ($statusResult['transaction_status'] ?? $outcome));
+                $payment = $verificationService->verifyFromGateway(
+                    intent: $payment,
+                    outcome: $outcome,
+                    providerEventId: "SYNC-{$txId}-{$txStatus}",
+                    reportedAmountIdr: $statusResult['gross_amount_idr'] ?? null,
+                    rawPayload: $statusResult['raw'] ?? null,
+                    actorUserId: $actor?->actorId ?? 'CUSTOMER_SYNC'
+                );
+            }
+        } elseif ($payment->status === 'PENDING' && $payment->expires_at && now()->gte($payment->expires_at)) {
+            $payment->update(['status' => 'EXPIRED', 'is_active' => false]);
+            $payment->checkout?->update(['status' => 'EXPIRED']);
+        }
+
+        $payment->refresh()->load('checkout');
+
+        return ApiResponse::success(array_merge($this->formatCustomerPayment($payment), [
+            'synced' => true,
+            'sync_message' => $payment->status === 'PAID'
+                ? 'Pembayaran berhasil terkonfirmasi lunas.'
+                : ($payment->status === 'PENDING'
+                    ? 'Pembayaran masih menunggu konfirmasi dari bank atau penyedia dompet digital Anda.'
+                    : 'Status pembayaran diperbarui menjadi ' . $payment->status . '.'),
+        ]));
+    }
+
+    private function formatCustomerPayment(PaymentIntent $payment): array
+    {
+        $isRealGateway = ($payment->provider === 'MIDTRANS');
+        $gatewayFeeIdr = (int) ($payment->gateway_fee_idr ?? 0);
+        $baseAmountIdr = $payment->base_amount_idr > 0
+            ? (int) $payment->base_amount_idr
+            : max(0, (int) $payment->amount_idr - $gatewayFeeIdr);
+
+        return [
             'payment_id' => $payment->id,
             'checkout_group_id' => $payment->checkout->checkout_group_id ?? null,
             'method' => $payment->method,
-            'provider' => $payment->provider,
+            'channel_code' => $payment->channel_code ?? ($payment->method === 'QRIS' ? 'QRIS' : 'VA_BCA'),
+            'provider' => $isRealGateway ? 'SERVIO_GATEWAY' : ($payment->provider ?? 'MOCK'),
+            'provider_reference' => $payment->provider_reference,
             'status' => $payment->status,
-            'amount_idr' => $payment->amount_idr,
+            'amount_idr' => (int) $payment->amount_idr,
+            'base_amount_idr' => $baseAmountIdr,
+            'gateway_fee_idr' => $gatewayFeeIdr,
+            'gateway_fee_snapshot' => $payment->gateway_fee_snapshot,
             'currency' => $payment->currency,
             'expires_at' => $payment->expires_at?->toIso8601String(),
             'paid_at' => $payment->paid_at?->toIso8601String(),
+            'email_receipt_status' => $payment->email_receipt_status,
+            'email_receipt_sent_at' => $payment->email_receipt_sent_at?->toIso8601String(),
             'payment_instruction' => $payment->instruction_payload,
-            'is_real_payment' => false,
-            'disclaimer' => 'SIMULASI PEMBAYARAN MOCK - Tidak melibatkan dana nyata perbankan.',
-        ]);
+            'is_real_payment' => $isRealGateway,
+            'disclaimer' => $isRealGateway
+                ? 'Diproses melalui sistem pembayaran otomatis Servio Sandbox.'
+                : 'SIMULASI PEMBAYARAN MOCK - Tidak melibatkan dana nyata perbankan.',
+        ];
     }
 
     public function receipt(Request $request, string $paymentId): JsonResponse
@@ -69,6 +151,8 @@ class CustomerPaymentController extends Controller
         }
 
         $checkout = $payment->checkout;
+        $isRealGateway = ($payment->provider === 'MIDTRANS');
+        $gatewayFeeIdr = (int) ($payment->gateway_fee_idr ?? 0);
 
         return ApiResponse::success([
             'receipt_number' => 'RCP-' . substr($payment->id, -8),
@@ -76,12 +160,16 @@ class CustomerPaymentController extends Controller
             'checkout_group_id' => $checkout?->checkout_group_id,
             'paid_at' => $payment->paid_at?->toIso8601String(),
             'method' => $payment->method,
+            'channel_code' => $payment->channel_code,
             'currency' => $payment->currency,
-            'total_paid_idr' => $payment->amount_idr,
+            'total_paid_idr' => (int) $payment->amount_idr,
+            'email_receipt_status' => $payment->email_receipt_status,
+            'email_receipt_sent_at' => $payment->email_receipt_sent_at?->toIso8601String(),
             'breakdown' => [
                 'product_subtotal_idr' => $checkout?->product_subtotal_idr ?? 0,
                 'shipping_total_idr' => $checkout?->shipping_total_idr ?? 0,
                 'customer_application_fee_idr' => $checkout?->customer_app_fee_idr ?? 0,
+                'payment_method_fee_idr' => $gatewayFeeIdr,
                 'tax_total_idr' => $checkout?->customer_tax_total_idr ?? 0,
             ],
             'orders' => ($checkout?->paymentAllocations ?? collect())->map(fn ($alloc) => [
@@ -89,8 +177,10 @@ class CustomerPaymentController extends Controller
                 'merchant_org_id' => $alloc->merchant_org_id,
                 'customer_total_idr' => $alloc->customer_total_idr,
             ]),
-            'is_real_receipt' => false,
-            'mock_label' => 'SIMULASI DEMO RESI SERVIO - Bukan bukti setor pajak atau faktur komersial.',
+            'is_real_receipt' => $isRealGateway,
+            'mock_label' => $isRealGateway
+                ? 'Bukti Pembayaran Resmi Servio (Lingkungan Sandbox).'
+                : 'SIMULASI DEMO RESI SERVIO - Bukan bukti setor pajak atau faktur komersial.',
         ]);
     }
 

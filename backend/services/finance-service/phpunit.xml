@@ -38,6 +38,14 @@
         <env name="FINANCE_INTERNAL_SERVICE_KEY" value="servio_local_internal_service_key_2026"/>
         <env name="SERVICE_GATEWAY_KEY" value="servio_local_gateway_key_2026"/>
         <env name="SERVICE_INTERNAL_SERVICE_KEY" value="servio_local_internal_service_key_2026"/>
+        <env name="FINANCE_PAYMENT_DRIVER" value="mock" force="true"/>
+        <env name="MIDTRANS_ENV" value="testing" force="true"/>
+        <env name="MIDTRANS_SERVER_KEY" value="" force="true"/>
+        <env name="MIDTRANS_CLIENT_KEY" value="" force="true"/>
+        <env name="MIDTRANS_SANDBOX_SERVER_KEY" value="" force="true"/>
+        <env name="MIDTRANS_SANDBOX_CLIENT_KEY" value="" force="true"/>
+        <env name="MIDTRANS_PRODUCTION_SERVER_KEY" value="" force="true"/>
+        <env name="MIDTRANS_PRODUCTION_CLIENT_KEY" value="" force="true"/>
         <env name="FINANCE_MOCK_PAYMENT_ENABLED" value="true"/>
         <env name="FINANCE_MOCK_PAYOUT_ENABLED" value="true"/>
         <env name="FINANCE_STEP_UP_SECRET" value="servio_step_up_secret_2026"/>

@@ -154,6 +154,7 @@ export interface BackendPaymentObligation {
     id: string;
     attempt_no: number;
     amount_due_idr: number;
+    method?: string;
     reported_status: string;
     is_current: boolean;
     finance_payment_id?: string;
@@ -227,6 +228,16 @@ export const orderJasaApi = {
   async retryPayment(orderId: string): Promise<ApiResponse<{ obligation_id: string; attempt_no: number; finance_payment_id: string }>> {
     return apiFetch<{ obligation_id: string; attempt_no: number; finance_payment_id: string }>(`/order-jasa/orders/${orderId}/payments/retry`, {
       method: "POST",
+    });
+  },
+
+  async switchPaymentMethod(
+    orderId: string,
+    payload: { obligation_id: string; payment_method: string }
+  ): Promise<ApiResponse<any>> {
+    return apiFetch<any>(`/order-jasa/orders/${orderId}/payments/switch-method`, {
+      method: "POST",
+      body: JSON.stringify(payload),
     });
   },
 

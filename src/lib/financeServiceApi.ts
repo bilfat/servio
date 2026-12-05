@@ -24,43 +24,104 @@ export interface FinancePaymentAllocation {
   created_at: string;
 }
 
+export interface PaymentInstructionPayload {
+  type?: "SERVIO_QRIS" | "SERVIO_VA" | "SERVIO_MANDIRI_BILL" | "DEMO_QRIS" | "DEMO_VA" | string;
+  channel_code?: string;
+  channel_name?: string;
+  bank_code?: string;
+  va_number?: string;
+  biller_code?: string;
+  bill_key?: string;
+  qr_url?: string;
+  qr_string?: string;
+  reference?: string;
+  transaction_id?: string;
+  steps?: string[];
+  display_text?: string;
+}
+
 export interface FinancePaymentDetail {
-  id: string;
-  source_type: string;
-  source_id: string;
-  customer_id: string;
+  id?: string;
+  payment_id?: string;
+  checkout_group_id?: string;
+  source_type?: string;
+  source_id?: string;
+  customer_id?: string;
   currency: string;
-  product_subtotal_idr: number;
-  shipping_total_idr: number;
-  customer_app_fee_idr: number;
-  tax_idr: number;
-  total_payable_idr: number;
-  payment_status: "PENDING" | "PAID" | "FAILED" | "EXPIRED" | "PARTIALLY_REFUNDED" | "REFUNDED";
-  payment_method: string;
-  payment_reference: string;
+  product_subtotal_idr?: number;
+  shipping_total_idr?: number;
+  customer_app_fee_idr?: number;
+  tax_idr?: number;
+  base_amount_idr?: number;
+  gateway_fee_idr?: number;
+  gateway_fee_snapshot?: Record<string, unknown>;
+  amount_idr?: number;
+  total_payable_idr?: number;
+  status?: "PENDING" | "PAID" | "FAILED" | "EXPIRED" | "CANCELLED" | "VOIDED" | "PARTIALLY_REFUNDED" | "REFUNDED";
+  payment_status?: "PENDING" | "PAID" | "FAILED" | "EXPIRED" | "PARTIALLY_REFUNDED" | "REFUNDED";
+  method?: string;
+  channel_code?: string;
+  provider?: string;
+  provider_reference?: string;
+  payment_method?: string;
+  payment_reference?: string;
   qr_code_data?: string;
   virtual_account_number?: string;
+  payment_instruction?: PaymentInstructionPayload;
   expires_at: string;
   paid_at?: string;
-  mode: string;
-  disclaimer: string;
+  email_receipt_status?: "PENDING" | "SENT" | "FAILED" | "SKIPPED" | string | null;
+  email_receipt_sent_at?: string | null;
+  is_real_payment?: boolean;
+  mode?: string;
+  disclaimer?: string;
+  synced?: boolean;
+  sync_message?: string;
   allocations?: FinancePaymentAllocation[];
+}
+
+export interface ActivePaymentChannel {
+  code: string;
+  name: string;
+  category: "VA" | "QRIS" | string;
+  fee_type: "FIXED" | "PERCENTAGE" | string;
+  fee_fixed_idr: number;
+  fee_percentage: number;
+  estimated_fee_idr: number;
+  estimated_total_idr?: number | null;
+  subtitle?: string | null;
+  display_title?: string | null;
+  bank_code?: string;
+}
+
+export interface ActivePaymentChannelsResponse {
+  mode: string;
+  fee_bearer: "CUSTOMER" | string;
+  channels: ActivePaymentChannel[];
 }
 
 export interface FinanceReceipt {
   receipt_number: string;
   payment_id: string;
-  customer_id: string;
-  source_id: string;
-  payment_method: string;
+  customer_id?: string;
+  checkout_group_id?: string;
+  source_id?: string;
+  method?: string;
+  channel_code?: string;
+  payment_method?: string;
   paid_at: string;
   currency: string;
   total_paid_idr: number;
+  email_receipt_status?: string | null;
+  email_receipt_sent_at?: string | null;
   breakdown: {
     product_subtotal_idr: number;
     shipping_total_idr: number;
-    customer_app_fee_idr: number;
-    tax_idr: number;
+    customer_application_fee_idr?: number;
+    customer_app_fee_idr?: number;
+    payment_method_fee_idr?: number;
+    tax_total_idr?: number;
+    tax_idr?: number;
   };
   allocations?: Array<{
     merchant_order_id: string;
@@ -230,8 +291,19 @@ export const financeServiceApi = {
   // CUSTOMER PAYMENTS & REFUNDS
   // ===========================================================
   customer: {
+    async getActiveChannels(amountIdr?: number) {
+      const qs = amountIdr && amountIdr > 0 ? `?amount_idr=${Math.round(amountIdr)}` : "";
+      return apiFetch<ActivePaymentChannelsResponse>(`/finance/payment-channels/active${qs}`);
+    },
+
     async getPayment(paymentId: string) {
       return apiFetch<FinancePaymentDetail>(`/finance/payments/${paymentId}`);
+    },
+
+    async syncPaymentStatus(paymentId: string) {
+      return apiFetch<FinancePaymentDetail>(`/finance/payments/${paymentId}/sync-status`, {
+        method: "POST",
+      });
     },
 
     async getReceipt(paymentId: string) {
@@ -392,6 +464,29 @@ export const financeServiceApi = {
 
     async getWithdrawal(id: string) {
       return apiFetch<WithdrawalRequestEntity>(`/finance/withdrawals/${id}`);
+    },
+  },
+
+  ops: {
+    async syncPaymentStatus(paymentId: string) {
+      return apiFetch<{ payment_id: string; status: string; email_receipt_status?: string; synced: boolean; message: string }>(
+        `/finance/ops/payments/${paymentId}/sync-status`,
+        { method: "POST" }
+      );
+    },
+
+    async resendPaymentReceipt(paymentId: string) {
+      return apiFetch<{ sent: boolean; status: string; sent_at?: string; message: string }>(
+        `/finance/ops/payments/${paymentId}/resend-receipt`,
+        { method: "POST" }
+      );
+    },
+
+    async testGatewayConnection() {
+      return apiFetch<{ connected: boolean; environment: string; message: string }>(
+        `/finance/ops/payment-configuration/test-connection`,
+        { method: "POST" }
+      );
     },
   },
 };

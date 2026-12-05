@@ -34,7 +34,7 @@ class ApiResponse
             'data' => $data,
             'meta' => array_merge([
                 'request_id' => $requestId,
-                'mode' => 'MOCK',
+                'mode' => strtoupper((string) config('finance.payment_driver', 'mock')) === 'MIDTRANS' ? 'SANDBOX_CORE_API' : 'MOCK',
                 'version' => 'v1',
             ], $meta),
         ];

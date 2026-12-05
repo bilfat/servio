@@ -35,7 +35,6 @@ import { useOrderJasa } from "@/features/order-jasa/hooks/useOrderJasa";
 import { TechnicianRecapItem } from "@/features/order-jasa/types";
 import { formatCurrencyIdr } from "@/features/order-jasa/utils/providerMetrics";
 import { DataTable, DataTableColumn } from "@/components/ui/DataTable";
-import { Drawer } from "@/components/ui/Drawer";
 import { Modal } from "@/components/ui/Modal";
 import { Button } from "@/components/ui/Button";
 import { Toast } from "@/components/feedback/Toast";
@@ -844,44 +843,52 @@ export default function ProviderWorkersPage() {
         />
       )}
 
-      {/* Right Slide-Over Drawer: Technician Detail & Controls */}
-      <Drawer
+      {/* Centered Pop-up Modal: Technician Detail & Controls */}
+      <Modal
         isOpen={Boolean(selectedWorker)}
         onClose={() => setSelectedWorker(null)}
-        position="right"
-        size="md"
+        size="lg"
         title={selectedWorker?.name || "Detail Teknisi"}
         description={selectedWorker ? `Kode Teknisi: ${selectedWorker.employeeCode}` : ""}
         footer={
           selectedWorker && (
             <div className="w-full flex flex-wrap items-center justify-between gap-2">
-              {selectedWorker.isSuspended ? (
-                <button
-                  type="button"
-                  onClick={() => handleReactivateWorker(selectedWorker)}
-                  className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold cursor-pointer"
-                >
-                  Pulihkan Akses Login
-                </button>
-              ) : selectedWorker.status !== "DEACTIVATED" ? (
-                <button
-                  type="button"
-                  onClick={() => handleOpenSuspend(selectedWorker)}
-                  className="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold cursor-pointer"
-                >
-                  Tangguhkan Akun
-                </button>
-              ) : null}
+              <button
+                type="button"
+                onClick={() => setSelectedWorker(null)}
+                className="px-4 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-bold text-slate-700 cursor-pointer"
+              >
+                Tutup
+              </button>
+              <div className="flex flex-wrap items-center gap-2">
+                {selectedWorker.isSuspended ? (
+                  <button
+                    type="button"
+                    onClick={() => handleReactivateWorker(selectedWorker)}
+                    className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold cursor-pointer"
+                  >
+                    Pulihkan Akses Login
+                  </button>
+                ) : selectedWorker.status !== "DEACTIVATED" ? (
+                  <button
+                    type="button"
+                    onClick={() => handleOpenSuspend(selectedWorker)}
+                    className="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold cursor-pointer"
+                  >
+                    Tangguhkan Akun
+                  </button>
+                ) : null}
 
-              {selectedWorker.status !== "DEACTIVATED" && (
-                <button
-                  type="button"
-                  onClick={() => handleDeactivateWorker(selectedWorker)}
-                  className="px-3.5 py-2 rounded-xl border border-slate-200 bg-white hover:bg-rose-50 hover:text-rose-700 text-xs font-bold text-slate-700 cursor-pointer"
-                >
-                  Nonaktifkan Permanen
-                </button>
-              )}
+                {selectedWorker.status !== "DEACTIVATED" && (
+                  <button
+                    type="button"
+                    onClick={() => handleDeactivateWorker(selectedWorker)}
+                    className="px-3.5 py-2 rounded-xl border border-slate-200 bg-white hover:bg-rose-50 hover:text-rose-700 text-xs font-bold text-slate-700 cursor-pointer"
+                  >
+                    Nonaktifkan Permanen
+                  </button>
+                )}
+              </div>
             </div>
           )
         }
@@ -963,16 +970,26 @@ export default function ProviderWorkersPage() {
             </div>
           </div>
         )}
-      </Drawer>
+      </Modal>
 
-      {/* Right Slide-Over Drawer: Monthly Recap Details */}
-      <Drawer
+      {/* Centered Pop-up Modal: Monthly Recap Details */}
+      <Modal
         isOpen={Boolean(selectedRecapTechnician)}
         onClose={() => setSelectedRecapTechnician(null)}
-        position="right"
-        size="lg"
+        size="xl"
         title={selectedRecapTechnician ? `Rincian Kerja ${selectedRecapTechnician.name}` : "Rincian"}
         description={`${MONTH_OPTIONS.find((m) => m.value === selectedMonth)?.label || ""} ${selectedYear}`}
+        footer={
+          <div className="w-full flex justify-end">
+            <button
+              type="button"
+              onClick={() => setSelectedRecapTechnician(null)}
+              className="px-4 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-bold text-slate-700 cursor-pointer"
+            >
+              Tutup
+            </button>
+          </div>
+        }
       >
         {selectedRecapTechnician && (
           <div className="space-y-4 text-xs">
@@ -1020,7 +1037,7 @@ export default function ProviderWorkersPage() {
             </div>
           </div>
         )}
-      </Drawer>
+      </Modal>
 
       {/* Timed Manual Suspension Modal */}
       <Modal

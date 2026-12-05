@@ -21,7 +21,7 @@ import {
   BusinessReviewSummary,
 } from "@/lib/afterSalesApi";
 import { DataTable, DataTableColumn } from "@/components/ui/DataTable";
-import { Drawer } from "@/components/ui/Drawer";
+import { Modal } from "@/components/ui/Modal";
 import { Toast } from "@/components/feedback/Toast";
 
 type ReviewFilterTab = "ALL" | "SERVICE" | "PROVIDER" | "WORKER" | "UNREPLIED";
@@ -400,12 +400,11 @@ function ProviderReviewsContent() {
         emptyDescription="Penilaian bintang dan ulasan dari pesanan yang selesai akan ditampilkan di tabel ini."
       />
 
-      {/* Right Slide-Over Drawer for Reading & Replying */}
-      <Drawer
+      {/* Centered Pop-up Modal for Reading & Replying */}
+      <Modal
         isOpen={Boolean(selectedReview)}
         onClose={() => setSelectedReview(null)}
-        position="right"
-        size="md"
+        size="lg"
         title="Rincian & Tanggapan Ulasan"
         description={
           selectedReview
@@ -458,7 +457,7 @@ function ProviderReviewsContent() {
             </form>
           </div>
         )}
-      </Drawer>
+      </Modal>
 
       {toast && <Toast message={toast.msg} type={toast.type} onClose={() => setToast(null)} />}
     </div>

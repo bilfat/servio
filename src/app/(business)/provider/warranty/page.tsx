@@ -1,11 +1,15 @@
 "use client";
 
-import React, { useState, useEffect, useMemo, Suspense } from "react";
+import React, { useState, useEffect, useMemo, useCallback, Suspense } from "react";
+import Link from "next/link";
 import { useSearchParams, useRouter } from "next/navigation";
 import {
   ShieldCheck,
   Wrench,
   Bank,
+  Package,
+  ArrowsClockwise,
+  ArrowSquareOut,
   MagnifyingGlass,
   Eye,
   Clock,
@@ -17,13 +21,25 @@ import {
 import { useAfterSales } from "@/features/afterSales/useAfterSales";
 import { useActiveRole } from "@/context/RoleContext";
 import { WarrantyPresetManager } from "@/components/features/afterSales/WarrantyPresetManager";
+import { afterSalesApi, OrderWarrantyEntitlement } from "@/lib/afterSalesApi";
 import { AfterSalesCase, AfterSalesSolutionType } from "@/types/afterSales";
 import { DataTable, DataTableColumn } from "@/components/ui/DataTable";
-import { Drawer } from "@/components/ui/Drawer";
 import { Modal } from "@/components/ui/Modal";
 import { Toast } from "@/components/feedback/Toast";
 
-type WarrantyTab = "klaim" | "refund" | "opsi";
+type WarrantyTab = "klaim" | "refund" | "warranties" | "opsi";
+type WarrantyStateFilter = "all" | "active" | "claimed" | "expired";
+
+function formatShortDateId(iso?: string | null): string {
+  if (!iso) return "-";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return "-";
+  return d.toLocaleDateString("id-ID", {
+    day: "2-digit",
+    month: "short",
+    year: "numeric",
+  });
+}
 
 function ProviderWarrantyContent() {
   const router = useRouter();
@@ -43,8 +59,11 @@ function ProviderWarrantyContent() {
     getMainStatusDisplay,
   } = useAfterSales();
 
+  const rawSearch = searchParams.get("search") || searchParams.get("order") || "";
+
   const resolveTab = (raw: string | null): WarrantyTab => {
     if (raw === "refund" || raw === "refunds") return "refund";
+    if (raw === "warranties" || raw === "orders") return "warranties";
     if (raw === "opsi" || raw === "settings") return "opsi";
     return "klaim";
   };
@@ -99,10 +118,37 @@ function ProviderWarrantyContent() {
     ).length;
   }, [warrantyPresets, activeProviderOrgId]);
 
-  const [searchQuery, setSearchQuery] = useState("");
+  const [searchQuery, setSearchQuery] = useState(rawSearch);
   const [statusFilter, setStatusFilter] = useState("ALL");
+  const [warrantyStateFilter, setWarrantyStateFilter] = useState<WarrantyStateFilter>("all");
+  const [orderWarranties, setOrderWarranties] = useState<OrderWarrantyEntitlement[]>([]);
+  const [isLoadingWarranties, setIsLoadingWarranties] = useState(false);
   const [selectedCase, setSelectedCase] = useState<AfterSalesCase | null>(null);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (rawSearch) {
+      setSearchQuery(rawSearch);
+    }
+  }, [rawSearch]);
+
+  const loadOrderWarranties = useCallback(async () => {
+    setIsLoadingWarranties(true);
+    try {
+      const res = await afterSalesApi.business.getWarranties({ per_page: 200 });
+      if (res.success && Array.isArray(res.data)) {
+        setOrderWarranties(res.data);
+      }
+    } catch {
+      // Resilient fallback
+    } finally {
+      setIsLoadingWarranties(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadOrderWarranties();
+  }, [loadOrderWarranties]);
 
   // Action Modals
   const [approvingClaim, setApprovingClaim] = useState<AfterSalesCase | null>(null);
@@ -145,6 +191,63 @@ function ProviderWarrantyContent() {
     });
   }, [currentDataset, statusFilter, searchQuery]);
 
+  const findCaseForEntitlement = useCallback(
+    (w: OrderWarrantyEntitlement): AfterSalesCase | undefined => {
+      const targetOrderNo = (w.order_number || "").trim().toUpperCase();
+      const targetOrderId = (w.order_id || w.source_order_id || "").trim();
+      return serviceClaims.find(
+        (c) =>
+          (targetOrderId && c.sourceOrderId === targetOrderId) ||
+          (targetOrderNo && (c.sourceOrderNumber || "").trim().toUpperCase() === targetOrderNo)
+      );
+    },
+    [serviceClaims]
+  );
+
+  const warrantyCounts = useMemo(() => {
+    let active = 0;
+    let claimed = 0;
+    let expired = 0;
+    orderWarranties.forEach((w) => {
+      const linked = findCaseForEntitlement(w);
+      const hasClaim = Boolean(w.has_active_case || w.latest_case || (w.claimed_quantity ?? 0) > 0 || linked);
+      const isAct = Boolean(w.is_active ?? w.status === "ACTIVE");
+      if (hasClaim) claimed += 1;
+      if (isAct) active += 1;
+      else if (!hasClaim) expired += 1;
+    });
+    return {
+      all: orderWarranties.length,
+      active,
+      claimed,
+      expired,
+    };
+  }, [orderWarranties, findCaseForEntitlement]);
+
+  const filteredWarranties = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return orderWarranties.filter((w) => {
+      const linked = findCaseForEntitlement(w);
+      const hasClaim = Boolean(w.has_active_case || w.latest_case || (w.claimed_quantity ?? 0) > 0 || linked);
+      const isAct = Boolean(w.is_active ?? w.status === "ACTIVE");
+
+      if (warrantyStateFilter === "active" && !isAct) return false;
+      if (warrantyStateFilter === "claimed" && !hasClaim) return false;
+      if (warrantyStateFilter === "expired" && (isAct || hasClaim)) return false;
+
+      if (!q) return true;
+      return (
+        (w.order_number || "").toLowerCase().includes(q) ||
+        (w.order_id || "").toLowerCase().includes(q) ||
+        (w.item_title || "").toLowerCase().includes(q) ||
+        (w.snapshot_name || "").toLowerCase().includes(q) ||
+        (w.customer_name || "").toLowerCase().includes(q) ||
+        (w.latest_case?.case_number || "").toLowerCase().includes(q) ||
+        (linked?.caseNumber || "").toLowerCase().includes(q)
+      );
+    });
+  }, [orderWarranties, warrantyStateFilter, searchQuery, findCaseForEntitlement]);
+
   const activeCount = serviceClaims.filter(
     (c) => !["COMPLETED", "REJECTED", "CANCELLED"].includes(c.mainStatus)
   ).length;
@@ -159,11 +262,22 @@ function ProviderWarrantyContent() {
   const columns: DataTableColumn<AfterSalesCase>[] = [
     {
       key: "caseNo",
-      header: "No. Klaim",
+      header: "No. Klaim & Pesanan",
       render: (c) => (
         <div>
           <span className="font-mono font-bold text-slate-900 block">#{c.caseNumber}</span>
-          <span className="text-[11px] font-mono text-slate-400">Order #{c.sourceOrderNumber}</span>
+          {c.sourceOrderNumber ? (
+            <Link
+              href={`/provider/orders?tab=SELESAI&search=${encodeURIComponent(c.sourceOrderNumber)}`}
+              onClick={(e) => e.stopPropagation()}
+              className="text-[11px] font-mono text-[#0F4C81] hover:underline inline-flex items-center gap-1"
+            >
+              <span>Order #{c.sourceOrderNumber}</span>
+              <ArrowSquareOut size={10} weight="bold" />
+            </Link>
+          ) : (
+            <span className="text-[11px] font-mono text-slate-400">Order #-</span>
+          )}
         </div>
       ),
     },
@@ -234,18 +348,158 @@ function ProviderWarrantyContent() {
       header: "Aksi",
       align: "right",
       render: (c) => (
-        <button
-          type="button"
-          onClick={(e) => {
-            e.stopPropagation();
-            setSelectedCase(c);
-          }}
-          className="px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-100 text-slate-700 text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"
+        <div
+          className="inline-flex items-center justify-end gap-1.5 whitespace-nowrap"
+          onClick={(e) => e.stopPropagation()}
         >
-          <Eye size={13} weight="bold" />
-          <span>Tinjau</span>
-        </button>
+          {c.sourceOrderNumber && (
+            <Link
+              href={`/provider/orders?tab=SELESAI&search=${encodeURIComponent(c.sourceOrderNumber)}`}
+              className="px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-[#0F4C81] text-[11px] font-bold inline-flex items-center gap-1"
+              title="Buka pesanan jasa asal di Pesanan Provider"
+            >
+              <span>Pesanan</span>
+              <ArrowSquareOut size={11} weight="bold" />
+            </Link>
+          )}
+          <button
+            type="button"
+            onClick={() => setSelectedCase(c)}
+            className="px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-100 text-slate-700 text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"
+          >
+            <Eye size={13} weight="bold" />
+            <span>Tinjau</span>
+          </button>
+        </div>
       ),
+    },
+  ];
+
+  const warrantyColumns: DataTableColumn<OrderWarrantyEntitlement>[] = [
+    {
+      key: "order",
+      header: "Pesanan & Pelanggan",
+      render: (w) => {
+        const orderRef = w.order_number || w.order_id || w.source_order_id;
+        return (
+          <div className="min-w-[155px]">
+            <Link
+              href={`/provider/orders?tab=SELESAI&search=${encodeURIComponent(orderRef)}`}
+              className="font-mono font-bold text-xs text-[#0F4C81] hover:underline inline-flex items-center gap-1"
+            >
+              <span>#{orderRef}</span>
+              <ArrowSquareOut size={11} weight="bold" />
+            </Link>
+            <p className="text-[11px] text-slate-600 mt-0.5">
+              {w.customer_name || "Pelanggan Servio"}
+            </p>
+          </div>
+        );
+      },
+    },
+    {
+      key: "service_warranty",
+      header: "Layanan & Paket Garansi",
+      render: (w) => (
+        <div className="min-w-[200px] max-w-[280px]">
+          <p className="font-bold text-xs text-slate-900 line-clamp-1">
+            {w.item_title || "Layanan Servis"}
+          </p>
+          <p className="text-[11px] text-slate-600 mt-0.5">
+            {w.snapshot_name || "Garansi Layanan"} ·{" "}
+            <span className="font-semibold">{w.snapshot_duration_days || 0} Hari</span>
+          </p>
+        </div>
+      ),
+    },
+    {
+      key: "validity",
+      header: "Masa Berlaku Garansi",
+      render: (w) => {
+        const isAct = w.is_active ?? w.status === "ACTIVE";
+        return (
+          <div className="min-w-[165px] text-[11px]">
+            <p className="text-slate-700 font-medium">
+              {formatShortDateId(w.starts_at)} s.d. {formatShortDateId(w.expires_at)}
+            </p>
+            <p className={`font-bold mt-0.5 ${isAct ? "text-emerald-700" : "text-slate-500"}`}>
+              {isAct ? `Sisa ${w.remaining_days ?? 0} Hari` : "Masa Garansi Habis"}
+            </p>
+          </div>
+        );
+      },
+    },
+    {
+      key: "status",
+      header: "Status & Pengajuan",
+      render: (w) => {
+        const linked = findCaseForEntitlement(w);
+        const caseNo = linked?.caseNumber || w.latest_case?.case_number;
+        const caseStatus = linked?.mainStatus || w.latest_case?.main_status;
+        const isClosedCase = caseStatus ? ["COMPLETED", "REJECTED", "CANCELLED"].includes(caseStatus) : false;
+        const isAct = w.is_active ?? w.status === "ACTIVE";
+
+        if (caseNo) {
+          return (
+            <span
+              className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-[10px] font-bold border whitespace-nowrap ${
+                isClosedCase
+                  ? "bg-slate-100 text-slate-700 border-slate-300"
+                  : "bg-amber-100 text-amber-900 border-amber-300"
+              }`}
+            >
+              {isClosedCase ? `Klaim Selesai · #${caseNo}` : `Ada Pengajuan · #${caseNo}`}
+            </span>
+          );
+        }
+
+        return (
+          <span
+            className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-[10px] font-bold border whitespace-nowrap ${
+              isAct
+                ? "bg-emerald-50 text-emerald-800 border-emerald-200"
+                : "bg-slate-100 text-slate-600 border-slate-200"
+            }`}
+          >
+            {isAct ? "Garansi Aktif" : "Berakhir"}
+          </span>
+        );
+      },
+    },
+    {
+      key: "actions",
+      header: "Aksi",
+      align: "right",
+      render: (w) => {
+        const orderRef = w.order_number || w.order_id || w.source_order_id;
+        const linked = findCaseForEntitlement(w);
+        const hasClaim = Boolean(linked || w.has_active_case || w.latest_case);
+        const targetTab: WarrantyTab = linked && isCaseRefund(linked) ? "refund" : "klaim";
+
+        return (
+          <div className="inline-flex items-center justify-end gap-1.5 whitespace-nowrap">
+            <Link
+              href={`/provider/orders?tab=SELESAI&search=${encodeURIComponent(orderRef)}`}
+              className="h-7 px-2.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-[11px] font-bold inline-flex items-center gap-1"
+            >
+              <span>Lihat Pesanan</span>
+              <ArrowSquareOut size={11} weight="bold" />
+            </Link>
+            {hasClaim && (
+              <button
+                type="button"
+                onClick={() => {
+                  setSearchQuery(orderRef);
+                  handleSwitchTab(targetTab);
+                }}
+                className="h-7 px-2.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-[11px] font-bold cursor-pointer"
+              >
+                Proses Klaim
+              </button>
+            )}
+          </div>
+        );
+      },
     },
   ];
 
@@ -292,12 +546,13 @@ function ProviderWarrantyContent() {
         </div>
       </div>
 
-      {/* 3 Clean Indonesian Tabs */}
+      {/* 4 Clean Indonesian Tabs */}
       <div className="flex items-center gap-2 border-b border-slate-200 overflow-x-auto scrollbar-none">
         {(
           [
             { id: "klaim", label: `Klaim Perbaikan (${reworkClaims.length})` },
             { id: "refund", label: `Pengajuan Pengembalian Dana (${refundClaims.length})` },
+            { id: "warranties", label: `Daftar Garansi Pesanan (${warrantyCounts.all})` },
             { id: "opsi", label: `Opsi Garansi Bengkel (${activePresetsCount})` },
           ] as const
         ).map((tab) => (
@@ -323,6 +578,107 @@ function ProviderWarrantyContent() {
           title="Pengaturan Opsi Garansi Layanan Bengkel"
           subtitle="Daftar pilihan garansi ini dapat dipilih saat Anda membuat atau mengubah penawaran layanan."
         />
+      ) : activeTab === "warranties" ? (
+        <div className="space-y-4">
+          <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 bg-white p-4 rounded-3xl border border-slate-200">
+            <div>
+              <h2 className="text-sm font-bold text-slate-900 flex items-center gap-2">
+                <Package size={18} className="text-emerald-600" />
+                <span>Daftar Garansi Pesanan Servis</span>
+              </h2>
+              <p className="text-[11px] text-slate-500 mt-0.5">
+                Garansi otomatis tercatat saat pesanan servis selesai untuk layanan bergaransi. Apabila pelanggan mengajukan klaim, status kasus langsung tertaut di sini dan di halaman Pesanan.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={loadOrderWarranties}
+              disabled={isLoadingWarranties}
+              className="self-start md:self-auto px-3.5 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-bold text-slate-700 inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+            >
+              <ArrowsClockwise size={14} className={isLoadingWarranties ? "animate-spin text-emerald-600" : "text-emerald-600"} />
+              <span>Muat Ulang</span>
+            </button>
+          </div>
+
+          <div className="flex items-center gap-2 overflow-x-auto pb-1">
+            {[
+              { id: "all" as const, label: "Semua Pesanan Bergaransi", count: warrantyCounts.all },
+              { id: "active" as const, label: "Garansi Aktif", count: warrantyCounts.active },
+              { id: "claimed" as const, label: "Ada Pengajuan Klaim", count: warrantyCounts.claimed },
+              { id: "expired" as const, label: "Garansi Berakhir", count: warrantyCounts.expired },
+            ].map((st) => (
+              <button
+                key={st.id}
+                type="button"
+                onClick={() => setWarrantyStateFilter(st.id)}
+                className={`px-3.5 py-1.5 rounded-xl text-xs font-bold transition flex items-center gap-1.5 cursor-pointer whitespace-nowrap ${
+                  warrantyStateFilter === st.id
+                    ? st.id === "claimed"
+                      ? "bg-amber-600 text-white shadow-xs"
+                      : "bg-emerald-700 text-white shadow-xs"
+                    : "bg-white border border-slate-200 text-slate-600 hover:bg-slate-50"
+                }`}
+              >
+                <span>{st.label}</span>
+                <span
+                  className={`px-1.5 py-0.2 rounded-full text-[10px] ${
+                    warrantyStateFilter === st.id
+                      ? "bg-black/20 text-white"
+                      : "bg-slate-100 text-slate-600"
+                  }`}
+                >
+                  {st.count}
+                </span>
+              </button>
+            ))}
+          </div>
+
+          <DataTable
+            columns={warrantyColumns}
+            data={filteredWarranties}
+            rowKey={(w) => w.id}
+            isLoading={isLoadingWarranties}
+            rowClassName={(w) => {
+              const linked = findCaseForEntitlement(w);
+              if (w.has_active_case || (linked && !["COMPLETED", "REJECTED", "CANCELLED"].includes(linked.mainStatus))) {
+                return "bg-amber-50/55";
+              }
+              if (w.is_active ?? w.status === "ACTIVE") {
+                return "bg-emerald-50/25";
+              }
+              return "";
+            }}
+            toolbarLeft={
+              <div className="flex items-center gap-2">
+                <div className="relative w-64">
+                  <MagnifyingGlass
+                    size={14}
+                    className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400"
+                  />
+                  <input
+                    type="text"
+                    value={searchQuery}
+                    onChange={(e) => setSearchQuery(e.target.value)}
+                    placeholder="Cari order, layanan, atau pelanggan..."
+                    className="w-full h-9 pl-8 pr-3 rounded-xl border border-slate-200 bg-white text-xs"
+                  />
+                </div>
+                {searchQuery && (
+                  <button
+                    type="button"
+                    onClick={() => setSearchQuery("")}
+                    className="px-2.5 h-9 rounded-xl border border-slate-200 bg-white text-xs font-bold text-slate-600 hover:bg-slate-50 cursor-pointer"
+                  >
+                    Reset
+                  </button>
+                )}
+              </div>
+            }
+            emptyTitle="Belum Ada Garansi Pesanan Tercatat"
+            emptyDescription="Garansi pesanan akan tampil otomatis setelah pesanan layanan bergaransi diselesaikan oleh pelanggan."
+          />
+        </div>
       ) : (
         <DataTable
           columns={columns}
@@ -356,6 +712,16 @@ function ProviderWarrantyContent() {
                 <option value="IN_PROGRESS">Dalam Penanganan</option>
                 <option value="DONE">Selesai &amp; Ditolak</option>
               </select>
+
+              {searchQuery && (
+                <button
+                  type="button"
+                  onClick={() => setSearchQuery("")}
+                  className="px-2.5 h-9 rounded-xl border border-slate-200 bg-white text-xs font-bold text-slate-600 hover:bg-slate-50 cursor-pointer"
+                >
+                  Reset
+                </button>
+              )}
             </div>
           }
           emptyTitle="Belum ada pengajuan klaim"
@@ -363,14 +729,36 @@ function ProviderWarrantyContent() {
         />
       )}
 
-      {/* Right Slide-Over Drawer for Claim Details & Actions */}
-      <Drawer
+      {/* Centered Pop-up Modal for Claim Details & Actions */}
+      <Modal
         isOpen={Boolean(selectedCase)}
         onClose={() => setSelectedCase(null)}
-        position="right"
-        size="lg"
+        size="xl"
         title={selectedCase ? `Klaim #${selectedCase.caseNumber}` : "Rincian Klaim Garansi"}
         description={selectedCase ? `Pesanan #${selectedCase.sourceOrderNumber} • ${selectedCase.itemTitle}` : ""}
+        footer={
+          selectedCase && (
+            <div className="w-full flex flex-wrap items-center justify-between gap-2">
+              <button
+                type="button"
+                onClick={() => setSelectedCase(null)}
+                className="px-4 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-bold text-slate-700 cursor-pointer"
+              >
+                Tutup
+              </button>
+              {selectedCase.sourceOrderNumber && (
+                <Link
+                  href={`/provider/orders?tab=SELESAI&search=${encodeURIComponent(selectedCase.sourceOrderNumber)}`}
+                  onClick={() => setSelectedCase(null)}
+                  className="px-3.5 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-bold text-[#0F4C81] inline-flex items-center gap-1.5"
+                >
+                  <span>Lihat Pesanan Asal</span>
+                  <ArrowSquareOut size={13} weight="bold" />
+                </Link>
+              )}
+            </div>
+          )
+        }
       >
         {selectedCase && (
           <div className="space-y-4 text-xs">
@@ -516,7 +904,7 @@ function ProviderWarrantyContent() {
             )}
           </div>
         )}
-      </Drawer>
+      </Modal>
 
       {/* Approve Rework Modal */}
       <Modal

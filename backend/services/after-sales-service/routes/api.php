@@ -4,6 +4,7 @@ use App\Http\Controllers\Api\AdminCaseController;
 use App\Http\Controllers\Api\AdminReviewController;
 use App\Http\Controllers\Api\BusinessCaseController;
 use App\Http\Controllers\Api\BusinessReviewController;
+use App\Http\Controllers\Api\BusinessWarrantyController;
 use App\Http\Controllers\Api\BusinessWarrantyOptionController;
 use App\Http\Controllers\Api\CatalogReviewController;
 use App\Http\Controllers\Api\CustomerCaseController;
@@ -58,6 +59,9 @@ Route::prefix('v1/after-sales')->group(function () {
         Route::get('/warranty-options/{id}', [BusinessWarrantyOptionController::class, 'show']);
         Route::match(['put', 'patch'], '/warranty-options/{id}', [BusinessWarrantyOptionController::class, 'update']);
         Route::post('/warranty-options/{id}/toggle-status', [BusinessWarrantyOptionController::class, 'toggleStatus']);
+
+        // Order Warranties Visibility (linked from completed orders)
+        Route::get('/warranties', [BusinessWarrantyController::class, 'index']);
 
         // Cases Inbox & Management
         Route::get('/cases', [BusinessCaseController::class, 'index']);

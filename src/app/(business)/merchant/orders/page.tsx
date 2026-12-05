@@ -1,7 +1,8 @@
 "use client";
 
-import React, { useState, useMemo, Suspense } from "react";
+import React, { useState, useMemo, useEffect, useCallback, Suspense } from "react";
 import Link from "next/link";
+import { useSearchParams } from "next/navigation";
 import {
   ClipboardText,
   MagnifyingGlass,
@@ -26,6 +27,9 @@ import {
   ChatCircleDots,
 } from "@phosphor-icons/react";
 import { useOrderBarang } from "@/features/order-barang/hooks/useOrderBarang";
+import { useAfterSales } from "@/features/afterSales/useAfterSales";
+import { afterSalesApi, OrderWarrantyEntitlement } from "@/lib/afterSalesApi";
+import { AfterSalesCase } from "@/types/afterSales";
 import { MockMerchantOrder, DeliveryMethod, DeliveryProvider } from "@/types/order-barang";
 import { DataTable, DataTableColumn } from "@/components/ui/DataTable";
 import {
@@ -40,8 +44,32 @@ import { Toast } from "@/components/feedback/Toast";
 import { formatDateTimeIndo, formatRupiah } from "@/features/order-barang/helpers";
 
 type MerchantTab = "BELUM_BAYAR" | "MASUK" | "DIPROSES" | "DIKIRIM" | "TIBA" | "SELESAI" | "BATAL";
+type SelesaiSubFilter = "ALL" | "ACTIVE_WARRANTY" | "HAS_CLAIM";
+
+const VALID_MERCHANT_TABS: MerchantTab[] = [
+  "BELUM_BAYAR",
+  "MASUK",
+  "DIPROSES",
+  "DIKIRIM",
+  "TIBA",
+  "SELESAI",
+  "BATAL",
+];
+
+function normalizeOrderLookupKey(val?: string | null): string {
+  return String(val || "").replace(/^#/, "").trim().toUpperCase();
+}
+
+function resolveWarrantyTargetTab(cs: AfterSalesCase): "refunds" | "returns" {
+  const sol = cs.approvedSolution || cs.chosenSolution || cs.customerRequestedSolution;
+  return sol === "REFUND" ? "refunds" : "returns";
+}
 
 function MerchantOrdersContent() {
+  const searchParams = useSearchParams();
+  const rawTabParam = searchParams.get("tab")?.toUpperCase() || "";
+  const rawSearchParam = searchParams.get("search") || searchParams.get("order") || "";
+
   const {
     merchantOrders,
     merchantOrdersByTab,
@@ -60,11 +88,48 @@ function MerchantOrdersContent() {
     syncBackendOrders,
   } = useOrderBarang();
 
-  const [activeTab, setActiveTab] = useState<MerchantTab>("MASUK");
+  const { cases: afterSalesCases } = useAfterSales();
+
+  const initialTab: MerchantTab = VALID_MERCHANT_TABS.includes(rawTabParam as MerchantTab)
+    ? (rawTabParam as MerchantTab)
+    : rawSearchParam
+    ? "SELESAI"
+    : "MASUK";
+
+  const [activeTab, setActiveTab] = useState<MerchantTab>(initialTab);
   const [diprosesSubFilter, setDiprosesSubFilter] = useState<"ALL" | "PENDING_DECISION">("ALL");
-  const [searchQuery, setSearchQuery] = useState("");
+  const [selesaiSubFilter, setSelesaiSubFilter] = useState<SelesaiSubFilter>("ALL");
+  const [searchQuery, setSearchQuery] = useState(rawSearchParam);
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [initialLoading, setInitialLoading] = useState(false);
+  const [orderWarranties, setOrderWarranties] = useState<OrderWarrantyEntitlement[]>([]);
+
+  const loadOrderWarranties = useCallback(async () => {
+    try {
+      const res = await afterSalesApi.business.getWarranties({ per_page: 200 });
+      if (res.success && Array.isArray(res.data)) {
+        setOrderWarranties(res.data);
+      }
+    } catch {
+      // Warranty tracking remains resilient if after-sales endpoint is temporarily unavailable
+    }
+  }, []);
+
+  useEffect(() => {
+    loadOrderWarranties();
+  }, [loadOrderWarranties]);
+
+  useEffect(() => {
+    if (rawTabParam && VALID_MERCHANT_TABS.includes(rawTabParam as MerchantTab)) {
+      setActiveTab(rawTabParam as MerchantTab);
+    }
+    if (rawSearchParam) {
+      setSearchQuery(rawSearchParam);
+      if (!rawTabParam) {
+        setActiveTab("SELESAI");
+      }
+    }
+  }, [rawTabParam, rawSearchParam]);
 
   React.useEffect(() => {
     if (merchantOrders.length === 0 && !hasLoadedBackend) {
@@ -86,7 +151,7 @@ function MerchantOrdersContent() {
   const handleRefreshData = async () => {
     setIsRefreshing(true);
     try {
-      await syncBackendOrders();
+      await Promise.all([syncBackendOrders(), loadOrderWarranties()]);
       setToastMessage("Data pesanan berhasil dimuat ulang.");
       setToastType("success");
     } catch {
@@ -158,11 +223,116 @@ function MerchantOrdersContent() {
     return merchantOrdersByTab.DIPROSES.filter((o) => o.cancellationRequest?.status === "PENDING").length;
   }, [merchantOrdersByTab.DIPROSES]);
 
+  const { warrantiesByOrderKey, casesByOrderKey } = useMemo(() => {
+    const wMap = new Map<string, OrderWarrantyEntitlement[]>();
+    const addWarranty = (rawKey: string | null | undefined, item: OrderWarrantyEntitlement) => {
+      const k = normalizeOrderLookupKey(rawKey);
+      if (!k) return;
+      const arr = wMap.get(k) || [];
+      if (!arr.some((existing) => existing.id === item.id)) {
+        arr.push(item);
+        wMap.set(k, arr);
+      }
+    };
+    orderWarranties.forEach((w) => {
+      addWarranty(w.order_id || w.source_order_id, w);
+      addWarranty(w.order_number, w);
+      addWarranty(w.merchant_order_id || w.source_merchant_order_id, w);
+    });
+
+    const cMap = new Map<string, AfterSalesCase[]>();
+    const addCase = (rawKey: string | null | undefined, cs: AfterSalesCase) => {
+      const k = normalizeOrderLookupKey(rawKey);
+      if (!k) return;
+      const arr = cMap.get(k) || [];
+      if (!arr.some((existing) => existing.id === cs.id)) {
+        arr.push(cs);
+        cMap.set(k, arr);
+      }
+    };
+    afterSalesCases
+      .filter((c) => c.caseType === "claim_product" || c.caseType === "return_product")
+      .forEach((c) => {
+        addCase(c.sourceOrderId, c);
+        addCase(c.sourceOrderNumber, c);
+      });
+
+    return { warrantiesByOrderKey: wMap, casesByOrderKey: cMap };
+  }, [orderWarranties, afterSalesCases]);
+
+  const getOrderWarrantyAndCases = useCallback(
+    (ord: MockMerchantOrder) => {
+      const keys = [
+        normalizeOrderLookupKey(ord.id),
+        normalizeOrderLookupKey(ord.orderNumber),
+        normalizeOrderLookupKey((ord as any).parentOrderId),
+      ].filter(Boolean);
+
+      const warranties: OrderWarrantyEntitlement[] = [];
+      const seenW = new Set<string>();
+      const linkedCases: AfterSalesCase[] = [];
+      const seenC = new Set<string>();
+
+      keys.forEach((k) => {
+        (warrantiesByOrderKey.get(k) || []).forEach((w) => {
+          if (!seenW.has(w.id)) {
+            seenW.add(w.id);
+            warranties.push(w);
+          }
+        });
+        (casesByOrderKey.get(k) || []).forEach((c) => {
+          if (!seenC.has(c.id)) {
+            seenC.add(c.id);
+            linkedCases.push(c);
+          }
+        });
+      });
+
+      const activeWarranty = warranties.find((w) => w.is_active ?? w.status === "ACTIVE");
+      const activeCase = linkedCases.find((c) =>
+        ["SUBMITTED", "UNDER_REVIEW", "IN_RESOLUTION", "AWAITING_RETURN"].includes(c.mainStatus)
+      );
+      const hasClaim = linkedCases.length > 0 || warranties.some((w) => w.has_active_case);
+
+      return {
+        warranties,
+        linkedCases,
+        activeWarranty,
+        activeCase,
+        hasClaim,
+      };
+    },
+    [warrantiesByOrderKey, casesByOrderKey]
+  );
+
+  const selesaiFilterCounts = useMemo(() => {
+    const list = merchantOrdersByTab.SELESAI || [];
+    let activeWarrantyCount = 0;
+    let hasClaimCount = 0;
+    list.forEach((o) => {
+      const meta = getOrderWarrantyAndCases(o);
+      if (meta.activeWarranty) activeWarrantyCount += 1;
+      if (meta.hasClaim) hasClaimCount += 1;
+    });
+    return {
+      all: list.length,
+      activeWarranty: activeWarrantyCount,
+      hasClaim: hasClaimCount,
+    };
+  }, [merchantOrdersByTab.SELESAI, getOrderWarrantyAndCases]);
+
   // Filtered orders for current active tab
   const currentOrders = useMemo(() => {
     let list = merchantOrdersByTab[activeTab] || [];
     if (activeTab === "DIPROSES" && diprosesSubFilter === "PENDING_DECISION") {
       list = list.filter((o) => o.cancellationRequest?.status === "PENDING");
+    }
+    if (activeTab === "SELESAI") {
+      if (selesaiSubFilter === "ACTIVE_WARRANTY") {
+        list = list.filter((o) => Boolean(getOrderWarrantyAndCases(o).activeWarranty));
+      } else if (selesaiSubFilter === "HAS_CLAIM") {
+        list = list.filter((o) => getOrderWarrantyAndCases(o).hasClaim);
+      }
     }
     if (!searchQuery.trim()) return list;
     const q = searchQuery.toLowerCase();
@@ -173,7 +343,14 @@ function MerchantOrdersContent() {
         (o.delivery.trackingNumber || "").toLowerCase().includes(q) ||
         o.items.some((it) => it.title.toLowerCase().includes(q))
     );
-  }, [merchantOrdersByTab, activeTab, diprosesSubFilter, searchQuery]);
+  }, [
+    merchantOrdersByTab,
+    activeTab,
+    diprosesSubFilter,
+    selesaiSubFilter,
+    searchQuery,
+    getOrderWarrantyAndCases,
+  ]);
 
   return (
     <div className="w-full pb-16 font-body space-y-3.5">
@@ -287,6 +464,61 @@ function MerchantOrdersContent() {
             </button>
           </div>
         )}
+
+        {/* Option B Sub-filters for SELESAI: Order to Warranty Connection */}
+        {activeTab === "SELESAI" && (
+          <div className="flex items-center gap-2 pt-2 pb-2 border-t border-slate-100 flex-wrap">
+            <button
+              type="button"
+              onClick={() => setSelesaiSubFilter("ALL")}
+              className={`px-3 py-1 rounded-lg text-xs font-bold transition cursor-pointer ${
+                selesaiSubFilter === "ALL"
+                  ? "bg-slate-900 text-white"
+                  : "bg-slate-100 text-slate-600 hover:bg-slate-200"
+              }`}
+            >
+              Semua Selesai ({selesaiFilterCounts.all})
+            </button>
+            <button
+              type="button"
+              onClick={() => setSelesaiSubFilter("ACTIVE_WARRANTY")}
+              className={`px-3 py-1 rounded-lg text-xs font-bold transition flex items-center gap-1.5 cursor-pointer ${
+                selesaiSubFilter === "ACTIVE_WARRANTY"
+                  ? "bg-emerald-700 text-white"
+                  : selesaiFilterCounts.activeWarranty > 0
+                  ? "bg-emerald-50 text-emerald-800 border border-emerald-300 hover:bg-emerald-100"
+                  : "bg-slate-100 text-slate-600 hover:bg-slate-200"
+              }`}
+            >
+              <ShieldCheck size={14} weight="bold" />
+              <span>Garansi Aktif</span>
+              <span className={`px-1.5 py-0.2 rounded-full text-[10px] font-extrabold ${
+                selesaiSubFilter === "ACTIVE_WARRANTY" ? "bg-emerald-900 text-white" : "bg-emerald-200 text-emerald-900"
+              }`}>
+                {selesaiFilterCounts.activeWarranty}
+              </span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setSelesaiSubFilter("HAS_CLAIM")}
+              className={`px-3 py-1 rounded-lg text-xs font-bold transition flex items-center gap-1.5 cursor-pointer ${
+                selesaiSubFilter === "HAS_CLAIM"
+                  ? "bg-amber-600 text-white"
+                  : selesaiFilterCounts.hasClaim > 0
+                  ? "bg-amber-50 text-amber-800 border border-amber-300 hover:bg-amber-100"
+                  : "bg-slate-100 text-slate-600 hover:bg-slate-200"
+              }`}
+            >
+              <WarningCircle size={14} weight="bold" />
+              <span>Ada Pengajuan Klaim</span>
+              <span className={`px-1.5 py-0.2 rounded-full text-[10px] font-extrabold ${
+                selesaiSubFilter === "HAS_CLAIM" ? "bg-amber-800 text-white" : "bg-amber-200 text-amber-900"
+              }`}>
+                {selesaiFilterCounts.hasClaim}
+              </span>
+            </button>
+          </div>
+        )}
       </div>
 
       <div className="w-full px-4 sm:px-6 py-3 space-y-3">
@@ -352,6 +584,14 @@ function MerchantOrdersContent() {
               <span>Muat Ulang Data</span>
             </button>
           }
+          rowClassName={(ord) => {
+            if (activeTab !== "SELESAI") return "";
+            const meta = getOrderWarrantyAndCases(ord);
+            if (meta.activeCase) return "bg-amber-50/55 hover:bg-amber-50";
+            if (meta.hasClaim) return "bg-slate-50/75";
+            if (meta.activeWarranty) return "bg-emerald-50/35 hover:bg-emerald-50/60";
+            return "";
+          }}
           onRowClick={(ord) => setSelectedOrderForDetail(ord)}
           columns={[
             {
@@ -497,6 +737,85 @@ function MerchantOrdersContent() {
                 );
               },
             },
+            ...(activeTab === "SELESAI"
+              ? ([
+                  {
+                    key: "warranty_and_claim",
+                    header: "Garansi & Pengajuan",
+                    render: (ord: MockMerchantOrder) => {
+                      const meta = getOrderWarrantyAndCases(ord);
+                      if (meta.linkedCases.length > 0) {
+                        const latestCase = meta.linkedCases[0];
+                        const targetTab = resolveWarrantyTargetTab(latestCase);
+                        const isClosed = ["COMPLETED", "REJECTED", "CANCELLED"].includes(latestCase.mainStatus);
+                        return (
+                          <div className="min-w-[165px] space-y-1" onClick={(e) => e.stopPropagation()}>
+                            <span
+                              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold border whitespace-nowrap ${
+                                isClosed
+                                  ? "bg-slate-100 text-slate-700 border-slate-300"
+                                  : "bg-amber-100 text-amber-900 border-amber-300"
+                              }`}
+                            >
+                              <WarningCircle size={12} weight="bold" />
+                              <span>
+                                {isClosed ? "Klaim Selesai" : "Ada Klaim/Retur"} · #{latestCase.caseNumber}
+                              </span>
+                            </span>
+                            <div>
+                              <Link
+                                href={`/merchant/warranty?tab=${targetTab}&search=${encodeURIComponent(ord.orderNumber)}`}
+                                className="inline-flex items-center gap-1 text-[10px] font-bold text-[#0F4C81] hover:underline"
+                              >
+                                <span>Lihat di Garansi</span>
+                                <ArrowSquareOut size={11} weight="bold" />
+                              </Link>
+                            </div>
+                          </div>
+                        );
+                      }
+
+                      if (meta.warranties.length > 0) {
+                        const primary = meta.activeWarranty || meta.warranties[0];
+                        const isActive = primary.is_active ?? primary.status === "ACTIVE";
+                        return (
+                          <div className="min-w-[165px] space-y-1" onClick={(e) => e.stopPropagation()}>
+                            <span
+                              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold border whitespace-nowrap ${
+                                isActive
+                                  ? "bg-emerald-50 text-emerald-800 border-emerald-200"
+                                  : "bg-slate-100 text-slate-600 border-slate-200"
+                              }`}
+                            >
+                              <ShieldCheck size={12} weight="bold" />
+                              <span>
+                                {isActive
+                                  ? `Garansi Aktif (Sisa ${primary.remaining_days ?? 0} Hari)`
+                                  : "Garansi Berakhir"}
+                              </span>
+                            </span>
+                            <div>
+                              <Link
+                                href={`/merchant/warranty?tab=warranties&search=${encodeURIComponent(ord.orderNumber)}`}
+                                className="inline-flex items-center gap-1 text-[10px] font-bold text-slate-600 hover:text-[#0F4C81] hover:underline"
+                              >
+                                <span>Daftar Garansi</span>
+                                <ArrowSquareOut size={11} weight="bold" />
+                              </Link>
+                            </div>
+                          </div>
+                        );
+                      }
+
+                      return (
+                        <span className="text-[11px] text-slate-400 font-medium whitespace-nowrap">
+                          Tanpa Garansi
+                        </span>
+                      );
+                    },
+                  },
+                ] as DataTableColumn<MockMerchantOrder>[])
+              : []),
             {
               key: "actions",
               header: "Aksi",
@@ -719,6 +1038,12 @@ function MerchantOrdersContent() {
         isOpen={!!selectedOrderForDetail}
         onClose={() => setSelectedOrderForDetail(null)}
         currentTime={currentTime}
+        warrantyEntitlements={
+          selectedOrderForDetail ? getOrderWarrantyAndCases(selectedOrderForDetail).warranties : []
+        }
+        linkedCases={
+          selectedOrderForDetail ? getOrderWarrantyAndCases(selectedOrderForDetail).linkedCases : []
+        }
         onStartProcessing={(o) => {
           merchantProcessOrder(o.id);
           setActiveTab("DIPROSES");

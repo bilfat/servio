@@ -54,3 +54,9 @@ storage/ai-media/
 
 # Local backend archive
 backend/services.zip
+
+# Development logs
+scratch/logs/
+
+# Laravel runtime files
+backend/**/storage/framework/cache/data/

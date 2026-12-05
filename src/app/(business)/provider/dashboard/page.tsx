@@ -31,9 +31,10 @@ import {
 } from "@/features/order-jasa/utils/providerMetrics";
 import {
   RevenueOrdersComboChart,
-  ServiceFunnelStackedChart,
+  ServiceCompletionBarChart,
   OrderWarrantyDonutChart,
   TechnicianRatingBarChart,
+  TechnicianWorkloadDonutChart,
   AfterSalesTrendChart,
 } from "@/components/provider/ProviderCharts";
 import { Toast } from "@/components/feedback/Toast";
@@ -351,6 +352,37 @@ export default function ProviderDashboardPage() {
     return roster.sort((a, b) => a.averageRating - b.averageRating);
   }, [apiWorkers, repoWorkers, reviewSummary]);
 
+  // Chart 4B Data: Technician Workload Distribution Donut
+  const technicianWorkloadSegments = useMemo(() => {
+    const palette = ["#0F4C81", "#0284C7", "#10B981", "#F59E0B", "#8B5CF6", "#94A3B8"];
+    const counts = new Map<string, number>();
+    for (const order of scopedOrders) {
+      if (order.status === "CANCELLED") continue;
+      const workerName = order.assignment?.workerName?.trim() || "Belum Ditugaskan";
+      counts.set(workerName, (counts.get(workerName) ?? 0) + 1);
+    }
+
+    const sorted = Array.from(counts.entries()).sort((a, b) => b[1] - a[1]);
+    const top = sorted.slice(0, 5);
+    const othersCount = sorted.slice(5).reduce((sum, [, c]) => sum + c, 0);
+    const rows = top.map(([label, count], idx) => ({
+      key: `wk-${idx}-${label}`,
+      label,
+      count,
+      color: palette[idx % palette.length],
+    }));
+
+    if (othersCount > 0) {
+      rows.push({
+        key: "wk-others",
+        label: "Teknisi Lainnya",
+        count: othersCount,
+        color: palette[5],
+      });
+    }
+    return rows;
+  }, [scopedOrders]);
+
   // Chart 5 Data: Star Distribution & Warranty Claim Stats
   const afterSalesChartStats = useMemo(() => {
     const starCounts = new Map<number, number>([
@@ -580,16 +612,21 @@ export default function ProviderDashboardPage() {
         </div>
       </div>
 
-      {/* Row 1: Revenue Trend & Status Donut */}
+      {/* Row 1: Tren Pendapatan Servis & Status Pesanan Garansi */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
         <div className="lg:col-span-7 bg-white rounded-3xl border border-slate-200/80 p-5 sm:p-6 shadow-2xs space-y-4">
-          <div className="flex items-center justify-between gap-2">
-            <h2 className="text-sm font-bold text-slate-900">
-              Tren Omzet &amp; Volume Pesanan
-            </h2>
+          <div className="flex items-center justify-between gap-2 pb-2 border-b border-slate-100">
+            <div>
+              <h2 className="text-sm font-bold text-slate-900">
+                Tren Pendapatan Servis &amp; Volume Pesanan
+              </h2>
+              <p className="text-[11px] text-slate-500">
+                Perkembangan nilai jasa tuntas dibanding jumlah pemesanan masuk
+              </p>
+            </div>
             <Link
               href="/provider/spay"
-              className="text-xs font-bold text-[#0F4C81] hover:underline inline-flex items-center gap-1"
+              className="text-xs font-bold text-[#0F4C81] hover:underline inline-flex items-center gap-1 shrink-0"
             >
               <span>Dompet Bengkel</span>
               <ArrowUpRight size={14} weight="bold" />
@@ -599,13 +636,18 @@ export default function ProviderDashboardPage() {
         </div>
 
         <div className="lg:col-span-5 bg-white rounded-3xl border border-slate-200/80 p-5 sm:p-6 shadow-2xs space-y-4">
-          <div className="flex items-center justify-between gap-2">
-            <h2 className="text-sm font-bold text-slate-900">
-              Status Pesanan &amp; Perlindungan Garansi
-            </h2>
+          <div className="flex items-center justify-between gap-2 pb-2 border-b border-slate-100">
+            <div>
+              <h2 className="text-sm font-bold text-slate-900">
+                Status Pesanan &amp; Perlindungan Garansi
+              </h2>
+              <p className="text-[11px] text-slate-500">
+                Proporsi pesanan aktif, selesai bergaransi berjalan, dan dibatalkan
+              </p>
+            </div>
             <Link
               href="/provider/orders"
-              className="text-xs font-bold text-[#0F4C81] hover:underline inline-flex items-center gap-1"
+              className="text-xs font-bold text-[#0F4C81] hover:underline inline-flex items-center gap-1 shrink-0"
             >
               <span>Kelola Pesanan</span>
               <ArrowUpRight size={14} weight="bold" />
@@ -615,53 +657,76 @@ export default function ProviderDashboardPage() {
         </div>
       </div>
 
-      {/* Row 2: Service Funnel & Technician Rating */}
+      {/* Row 2: Performa Penyelesaian per Layanan & Beban Kerja / Rating Teknisi */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
         <div className="lg:col-span-6 bg-white rounded-3xl border border-slate-200/80 p-5 sm:p-6 shadow-2xs space-y-4">
-          <div className="flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
-              <Wrench size={18} weight="duotone" className="text-[#0F4C81]" />
-              <h2 className="text-sm font-bold text-slate-900">
-                Corong Pemesanan per Layanan
-              </h2>
+          <div className="flex items-center justify-between gap-2 pb-2 border-b border-slate-100">
+            <div className="flex items-center gap-2.5">
+              <span className="p-2 rounded-xl bg-sky-50 text-[#0F4C81]">
+                <Wrench size={18} weight="duotone" />
+              </span>
+              <div>
+                <h2 className="text-sm font-bold text-slate-900">
+                  Performa Penyelesaian per Layanan
+                </h2>
+                <p className="text-[11px] text-slate-500">
+                  Hasil akhir pemesanan dan tingkat penyelesaian di setiap jenis layanan
+                </p>
+              </div>
             </div>
             <Link
               href="/provider/services?tab=performa"
-              className="text-xs font-bold text-[#0F4C81] hover:underline inline-flex items-center gap-1"
+              className="text-xs font-bold text-[#0F4C81] hover:underline inline-flex items-center gap-1 shrink-0"
             >
               <span>Rincian Layanan</span>
               <ArrowUpRight size={14} weight="bold" />
             </Link>
           </div>
-          <ServiceFunnelStackedChart items={funnelChartItems} />
+          <ServiceCompletionBarChart items={funnelChartItems} />
         </div>
 
         <div className="lg:col-span-6 bg-white rounded-3xl border border-slate-200/80 p-5 sm:p-6 shadow-2xs space-y-4">
-          <div className="flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
-              <Users size={18} weight="duotone" className="text-[#0F4C81]" />
-              <h2 className="text-sm font-bold text-slate-900">
-                Rating Pelanggan per Teknisi
-              </h2>
+          <div className="flex items-center justify-between gap-2 pb-2 border-b border-slate-100">
+            <div className="flex items-center gap-2.5">
+              <span className="p-2 rounded-xl bg-sky-50 text-[#0F4C81]">
+                <Users size={18} weight="duotone" />
+              </span>
+              <div>
+                <h2 className="text-sm font-bold text-slate-900">
+                  Rating &amp; Pembagian Tugas Teknisi
+                </h2>
+                <p className="text-[11px] text-slate-500">
+                  Skor kepuasan pelanggan per teknisi serta porsi penanganan pesanan tiap personel
+                </p>
+              </div>
             </div>
             <Link
               href="/provider/workers"
-              className="text-xs font-bold text-[#0F4C81] hover:underline inline-flex items-center gap-1"
+              className="text-xs font-bold text-[#0F4C81] hover:underline inline-flex items-center gap-1 shrink-0"
             >
               <span>Kelola Teknisi</span>
               <ArrowUpRight size={14} weight="bold" />
             </Link>
           </div>
           <TechnicianRatingBarChart workers={technicianRatingItems} />
+          <div className="pt-3 border-t border-slate-100 space-y-2">
+            <p className="text-xs font-bold text-slate-800">Pembagian Beban Tugas Teknisi</p>
+            <TechnicianWorkloadDonutChart segments={technicianWorkloadSegments} />
+          </div>
         </div>
       </div>
 
-      {/* Row 3: Customer Review Stars & Warranty Claim Distribution */}
+      {/* Row 3: Sebaran Rating Ulasan & Status Klaim Garansi */}
       <div className="bg-white rounded-3xl border border-slate-200/80 p-5 sm:p-6 shadow-2xs space-y-4">
-        <div className="flex items-center justify-between gap-2 flex-wrap">
-          <h2 className="text-sm font-bold text-slate-900">
-            Sebaran Bintang Ulasan &amp; Status Klaim Garansi
-          </h2>
+        <div className="flex items-center justify-between gap-2 flex-wrap pb-2 border-b border-slate-100">
+          <div>
+            <h2 className="text-sm font-bold text-slate-900">
+              Sebaran Rating Ulasan &amp; Status Klaim Garansi
+            </h2>
+            <p className="text-[11px] text-slate-500">
+              Distribusi penilaian pelanggan bengkel dan progres penyelesaian klaim garansi
+            </p>
+          </div>
           <div className="flex items-center gap-4">
             <Link
               href="/provider/reviews"

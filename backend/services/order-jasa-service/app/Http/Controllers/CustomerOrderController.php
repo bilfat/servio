@@ -248,6 +248,28 @@ class CustomerOrderController
     }
 
     /**
+     * Switch payment method/channel on an active unpaid service payment obligation.
+     */
+    public function switchPaymentMethod(Request $request, string $id): JsonResponse
+    {
+        /** @var AuthenticatedActor $actor */
+        $actor = $request->attributes->get('actor');
+        $validated = $request->validate([
+            'obligation_id' => 'required|string',
+            'payment_method' => 'required|string',
+        ]);
+
+        $result = $this->billingService->switchPaymentMethod(
+            $actor,
+            $id,
+            $validated['obligation_id'],
+            $validated['payment_method']
+        );
+
+        return ApiResponse::success($result);
+    }
+
+    /**
      * Customer Booking Service Order Creation
      */
     public function create(Request $request): JsonResponse

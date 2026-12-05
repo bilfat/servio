@@ -169,3 +169,29 @@ export function computeServiceFunnelAnalytics(
     })
     .sort((a, b) => b.totalOrdered - a.totalOrdered);
 }
+
+/**
+ * Guards provider accept/reject actions so terminal, in-progress, or already-assigned
+ * orders never render stale decision buttons even if cached state lagged behind.
+ */
+export function isOrderAwaitingProviderDecision(order?: ServiceOrder | null): boolean {
+  if (!order) return false;
+  if (order.providerDecisionStatus !== "PENDING") return false;
+  if (
+    order.status === "COMPLETED" ||
+    order.status === "CANCELLED" ||
+    order.status === "IN_PROGRESS"
+  ) {
+    return false;
+  }
+  if (
+    order.subStatus === "EXECUTION_PENDING" ||
+    order.subStatus === "PAYMENT_OVERDUE"
+  ) {
+    return false;
+  }
+  if (order.assignment?.workerId || order.diagnosis || order.execution) {
+    return false;
+  }
+  return true;
+}

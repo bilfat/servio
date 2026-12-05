@@ -118,13 +118,18 @@ class InternalCheckoutController extends Controller
             'payment_id' => $payment->id,
             'checkout_group_id' => $checkoutGroupId,
             'method' => $payment->method,
-            'provider' => $payment->provider,
+            'channel_code' => $payment->channel_code,
+            'provider' => $payment->provider === 'MIDTRANS' ? 'SERVIO_GATEWAY' : $payment->provider,
+            'provider_reference' => $payment->provider_reference,
             'status' => $payment->status,
             'amount_idr' => $payment->amount_idr,
+            'base_amount_idr' => $payment->base_amount_idr,
+            'gateway_fee_idr' => (int) ($payment->gateway_fee_idr ?? 0),
+            'gateway_fee_snapshot' => $payment->gateway_fee_snapshot,
             'currency' => $payment->currency,
             'expires_at' => $payment->expires_at?->toIso8601String(),
             'payment_instruction' => $payment->instruction_payload,
-            'is_real_payment' => false,
+            'is_real_payment' => $payment->provider === 'MIDTRANS',
         ], 201);
     }
 
@@ -157,14 +162,18 @@ class InternalCheckoutController extends Controller
             'payment_id' => $payment->id,
             'checkout_group_id' => $payment->checkout->checkout_group_id ?? null,
             'method' => $payment->method,
-            'provider' => $payment->provider,
+            'channel_code' => $payment->channel_code,
+            'provider' => $payment->provider === 'MIDTRANS' ? 'SERVIO_GATEWAY' : $payment->provider,
+            'provider_reference' => $payment->provider_reference,
             'status' => $payment->status,
             'amount_idr' => $payment->amount_idr,
+            'base_amount_idr' => $payment->base_amount_idr,
+            'gateway_fee_idr' => (int) ($payment->gateway_fee_idr ?? 0),
             'currency' => $payment->currency,
             'paid_at' => $payment->paid_at?->toIso8601String(),
             'expires_at' => $payment->expires_at?->toIso8601String(),
             'allocations' => $payment->checkout->paymentAllocations ?? [],
-            'is_real_payment' => false,
+            'is_real_payment' => $payment->provider === 'MIDTRANS',
         ]);
     }
 

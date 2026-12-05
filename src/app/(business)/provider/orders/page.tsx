@@ -1,25 +1,33 @@
 "use client";
 
-import React, { useState, useMemo, useEffect } from "react";
+import React, { useState, useMemo, useEffect, useCallback, Suspense } from "react";
+import Link from "next/link";
+import { useSearchParams } from "next/navigation";
 import {
   Buildings,
   ArrowsClockwise,
   MagnifyingGlass,
   ShieldCheck,
+  WarningCircle,
+  ArrowSquareOut,
   CheckCircle,
   XCircle,
   UserPlus,
   Eye,
 } from "@phosphor-icons/react";
 import { useOrderJasa, ORDER_JASA_UPDATED_EVENT } from "@/features/order-jasa/hooks/useOrderJasa";
+import { useAfterSales } from "@/features/afterSales/useAfterSales";
+import { afterSalesApi, OrderWarrantyEntitlement } from "@/lib/afterSalesApi";
+import { AfterSalesCase } from "@/types/afterSales";
 import { ServiceOrder } from "@/features/order-jasa/types";
 import { ProviderAssignWorkerModal } from "@/features/order-jasa/components/provider/ProviderAssignWorkerModal";
-import { ProviderOrderDrawer } from "@/features/order-jasa/components/provider/ProviderOrderDrawer";
+import { ProviderOrderModal } from "@/features/order-jasa/components/provider/ProviderOrderDrawer";
 import { DataTable, DataTableColumn } from "@/components/ui/DataTable";
 import { Toast } from "@/components/feedback/Toast";
 import {
   formatCurrencyIdr,
   getServiceOrderWarrantyState,
+  isOrderAwaitingProviderDecision,
 } from "@/features/order-jasa/utils/providerMetrics";
 
 type OrdersTabKey =
@@ -28,8 +36,35 @@ type OrdersTabKey =
   | "PENUGASAN"
   | "OTORISASI"
   | "BERLANGSUNG"
-  | "SELESAI_GARANSI"
-  | "RIWAYAT";
+  | "SELESAI"
+  | "BATAL";
+
+type SelesaiSubFilter = "ALL" | "ACTIVE_WARRANTY" | "HAS_CLAIM";
+
+const VALID_PROVIDER_TABS: OrdersTabKey[] = [
+  "SEMUA",
+  "BOOKING_MASUK",
+  "PENUGASAN",
+  "OTORISASI",
+  "BERLANGSUNG",
+  "SELESAI",
+  "BATAL",
+];
+
+function normalizeOrderLookupKey(val?: string | null): string {
+  return String(val || "").replace(/^#/, "").trim().toUpperCase();
+}
+
+function resolveProviderWarrantyTab(cs: AfterSalesCase): "klaim" | "refund" {
+  const sol = cs.approvedSolution || cs.chosenSolution || cs.customerRequestedSolution;
+  return sol === "REFUND" ? "refund" : "klaim";
+}
+
+function resolveRequestedProviderTab(raw: string): OrdersTabKey | null {
+  if (!raw) return null;
+  if (raw === "SELESAI_GARANSI" || raw === "RIWAYAT") return "SELESAI";
+  return VALID_PROVIDER_TABS.includes(raw as OrdersTabKey) ? (raw as OrdersTabKey) : null;
+}
 
 function getStagePill(order: ServiceOrder): { label: string; className: string } {
   if (order.status === "COMPLETED") {
@@ -51,7 +86,7 @@ function getStagePill(order: ServiceOrder): { label: string; className: string }
   if (order.status === "CANCELLED") {
     return { label: "Dibatalkan", className: "bg-rose-50 text-rose-700 border-rose-200" };
   }
-  if (order.providerDecisionStatus === "PENDING") {
+  if (isOrderAwaitingProviderDecision(order)) {
     return { label: "Pesanan Masuk", className: "bg-amber-50 text-amber-800 border-amber-200" };
   }
   if (order.subStatus === "WAITING_CUSTOMER_CONSENT") {
@@ -83,7 +118,11 @@ function getOrderTotal(order: ServiceOrder): number {
   );
 }
 
-export default function ProviderOrdersListPage() {
+function ProviderOrdersContent() {
+  const searchParams = useSearchParams();
+  const rawTabParam = (searchParams.get("tab") || "").toUpperCase();
+  const rawSearchParam = searchParams.get("search") || searchParams.get("order") || "";
+
   const {
     orders,
     isLoading,
@@ -94,8 +133,15 @@ export default function ProviderOrdersListPage() {
     refresh,
   } = useOrderJasa();
 
-  const [activeTab, setActiveTab] = useState<OrdersTabKey>("BOOKING_MASUK");
-  const [searchQuery, setSearchQuery] = useState("");
+  const { cases: afterSalesCases } = useAfterSales();
+
+  const initialTab: OrdersTabKey =
+    resolveRequestedProviderTab(rawTabParam) || (rawSearchParam ? "SELESAI" : "BOOKING_MASUK");
+
+  const [activeTab, setActiveTab] = useState<OrdersTabKey>(initialTab);
+  const [selesaiSubFilter, setSelesaiSubFilter] = useState<SelesaiSubFilter>("ALL");
+  const [searchQuery, setSearchQuery] = useState(rawSearchParam);
+  const [orderWarranties, setOrderWarranties] = useState<OrderWarrantyEntitlement[]>([]);
   const [selectedOrder, setSelectedOrder] = useState<ServiceOrder | null>(null);
   const [assigningOrder, setAssigningOrder] = useState<ServiceOrder | null>(null);
   const [rejectingOrder, setRejectingOrder] = useState<ServiceOrder | null>(null);
@@ -104,6 +150,34 @@ export default function ProviderOrdersListPage() {
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const [toastType, setToastType] = useState<"success" | "error">("success");
   const [isRefreshing, setIsRefreshing] = useState(false);
+
+  const loadOrderWarranties = useCallback(async () => {
+    try {
+      const res = await afterSalesApi.business.getWarranties({ per_page: 200 });
+      if (res.success && Array.isArray(res.data)) {
+        setOrderWarranties(res.data);
+      }
+    } catch {
+      // Resilient fallback when after-sales service is temporarily unreachable
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadOrderWarranties();
+  }, [loadOrderWarranties]);
+
+  useEffect(() => {
+    const resolved = resolveRequestedProviderTab(rawTabParam);
+    if (resolved) {
+      setActiveTab(resolved);
+    }
+    if (rawSearchParam) {
+      setSearchQuery(rawSearchParam);
+      if (!resolved) {
+        setActiveTab("SELESAI");
+      }
+    }
+  }, [rawTabParam, rawSearchParam]);
 
   useEffect(() => {
     const syncAll = () => {
@@ -123,6 +197,90 @@ export default function ProviderOrdersListPage() {
     };
   }, [refresh]);
 
+  const { warrantiesByOrderKey, casesByOrderKey } = useMemo(() => {
+    const wMap = new Map<string, OrderWarrantyEntitlement[]>();
+    const addWarranty = (rawKey: string | null | undefined, item: OrderWarrantyEntitlement) => {
+      const k = normalizeOrderLookupKey(rawKey);
+      if (!k) return;
+      const arr = wMap.get(k) || [];
+      if (!arr.some((ex) => ex.id === item.id)) {
+        arr.push(item);
+        wMap.set(k, arr);
+      }
+    };
+    orderWarranties.forEach((w) => {
+      addWarranty(w.order_id || w.source_order_id, w);
+      addWarranty(w.order_number, w);
+    });
+
+    const cMap = new Map<string, AfterSalesCase[]>();
+    const addCase = (rawKey: string | null | undefined, cs: AfterSalesCase) => {
+      const k = normalizeOrderLookupKey(rawKey);
+      if (!k) return;
+      const arr = cMap.get(k) || [];
+      if (!arr.some((ex) => ex.id === cs.id)) {
+        arr.push(cs);
+        cMap.set(k, arr);
+      }
+    };
+    afterSalesCases
+      .filter((c) => c.caseType === "claim_service")
+      .forEach((c) => {
+        addCase(c.sourceOrderId, c);
+        addCase(c.sourceOrderNumber, c);
+      });
+
+    return { warrantiesByOrderKey: wMap, casesByOrderKey: cMap };
+  }, [orderWarranties, afterSalesCases]);
+
+  const getOrderWarrantyAndCases = useCallback(
+    (ord: ServiceOrder) => {
+      const keys = [
+        normalizeOrderLookupKey(ord.id),
+        normalizeOrderLookupKey(ord.orderNumber),
+      ].filter(Boolean);
+
+      const warranties: OrderWarrantyEntitlement[] = [];
+      const seenW = new Set<string>();
+      const linkedCases: AfterSalesCase[] = [];
+      const seenC = new Set<string>();
+
+      keys.forEach((k) => {
+        (warrantiesByOrderKey.get(k) || []).forEach((w) => {
+          if (!seenW.has(w.id)) {
+            seenW.add(w.id);
+            warranties.push(w);
+          }
+        });
+        (casesByOrderKey.get(k) || []).forEach((c) => {
+          if (!seenC.has(c.id)) {
+            seenC.add(c.id);
+            linkedCases.push(c);
+          }
+        });
+      });
+
+      const localWarranty = getServiceOrderWarrantyState(ord);
+      const apiActiveWarranty = warranties.find((w) => w.is_active ?? w.status === "ACTIVE");
+      const hasActiveWarranty = Boolean(apiActiveWarranty) || (ord.status === "COMPLETED" && localWarranty.isActive);
+      const activeCase = linkedCases.find(
+        (c) => !["COMPLETED", "REJECTED", "CANCELLED"].includes(c.mainStatus)
+      );
+      const hasClaim = linkedCases.length > 0 || warranties.some((w) => w.has_active_case);
+
+      return {
+        warranties,
+        linkedCases,
+        apiActiveWarranty,
+        localWarranty,
+        hasActiveWarranty,
+        activeCase,
+        hasClaim,
+      };
+    },
+    [warrantiesByOrderKey, casesByOrderKey]
+  );
+
   const tabBuckets = useMemo(() => {
     const bookingMasuk = providerOrdersByTab.BOOKING_MASUK || [];
     const penugasan = providerOrdersByTab.PENUGASAN || [];
@@ -141,14 +299,8 @@ export default function ProviderOrdersListPage() {
         o.subStatus !== "WORK_FINISHED" &&
         o.subStatus !== "AWAITING_CUSTOMER_CONFIRMATION"
     );
-    const selesaiGaransi = orders.filter(
-      (o) => o.status === "COMPLETED" && getServiceOrderWarrantyState(o).isActive
-    );
-    const riwayat = orders.filter(
-      (o) =>
-        o.status === "CANCELLED" ||
-        (o.status === "COMPLETED" && !getServiceOrderWarrantyState(o).isActive)
-    );
+    const selesai = orders.filter((o) => o.status === "COMPLETED");
+    const batal = orders.filter((o) => o.status === "CANCELLED");
 
     return {
       SEMUA: orders,
@@ -156,10 +308,25 @@ export default function ProviderOrdersListPage() {
       PENUGASAN: penugasan,
       OTORISASI: otorisasi,
       BERLANGSUNG: berlangsung,
-      SELESAI_GARANSI: selesaiGaransi,
-      RIWAYAT: riwayat,
+      SELESAI: selesai,
+      BATAL: batal,
     };
   }, [orders, providerOrdersByTab]);
+
+  const selesaiFilterCounts = useMemo(() => {
+    let activeWarranty = 0;
+    let hasClaim = 0;
+    tabBuckets.SELESAI.forEach((o) => {
+      const meta = getOrderWarrantyAndCases(o);
+      if (meta.hasActiveWarranty) activeWarranty += 1;
+      if (meta.hasClaim) hasClaim += 1;
+    });
+    return {
+      all: tabBuckets.SELESAI.length,
+      activeWarranty,
+      hasClaim,
+    };
+  }, [tabBuckets.SELESAI, getOrderWarrantyAndCases]);
 
   const tabItems: Array<{ key: OrdersTabKey; label: string; count: number; alert?: boolean; emerald?: boolean }> = [
     { key: "SEMUA", label: "Semua Pesanan", count: tabBuckets.SEMUA.length },
@@ -173,16 +340,23 @@ export default function ProviderOrdersListPage() {
     { key: "OTORISASI", label: "Otorisasi & Verifikasi", count: tabBuckets.OTORISASI.length },
     { key: "BERLANGSUNG", label: "Sedang Dikerjakan", count: tabBuckets.BERLANGSUNG.length },
     {
-      key: "SELESAI_GARANSI",
-      label: "Selesai (Garansi Aktif)",
-      count: tabBuckets.SELESAI_GARANSI.length,
-      emerald: true,
+      key: "SELESAI",
+      label: "Selesai",
+      count: tabBuckets.SELESAI.length,
+      emerald: selesaiFilterCounts.activeWarranty > 0,
     },
-    { key: "RIWAYAT", label: "Riwayat Selesai & Batal", count: tabBuckets.RIWAYAT.length },
+    { key: "BATAL", label: "Dibatalkan", count: tabBuckets.BATAL.length },
   ];
 
   const filteredOrders = useMemo(() => {
-    const base = tabBuckets[activeTab] || [];
+    let base = tabBuckets[activeTab] || [];
+    if (activeTab === "SELESAI") {
+      if (selesaiSubFilter === "ACTIVE_WARRANTY") {
+        base = base.filter((o) => getOrderWarrantyAndCases(o).hasActiveWarranty);
+      } else if (selesaiSubFilter === "HAS_CLAIM") {
+        base = base.filter((o) => getOrderWarrantyAndCases(o).hasClaim);
+      }
+    }
     const q = searchQuery.trim().toLowerCase();
     if (!q) return base;
     return base.filter(
@@ -193,9 +367,14 @@ export default function ProviderOrdersListPage() {
         (o.assignment?.workerName || "").toLowerCase().includes(q) ||
         (o.addressSnapshot?.city || "").toLowerCase().includes(q)
     );
-  }, [tabBuckets, activeTab, searchQuery]);
+  }, [tabBuckets, activeTab, selesaiSubFilter, searchQuery, getOrderWarrantyAndCases]);
 
   const handleAcceptOrder = async (order: ServiceOrder) => {
+    if (!isOrderAwaitingProviderDecision(order)) {
+      setToastType("error");
+      setToastMessage("Pesanan ini sudah diproses atau selesai sehingga tidak dapat diterima lagi.");
+      return;
+    }
     try {
       await acceptOrder(order.id);
       setToastType("success");
@@ -223,7 +402,7 @@ export default function ProviderOrdersListPage() {
       setRejectingOrder(null);
       setSelectedOrder(null);
       setRejectReason("");
-      setActiveTab("RIWAYAT");
+      setActiveTab("BATAL");
       await refresh(true);
     } catch (err: any) {
       setToastType("error");
@@ -236,7 +415,7 @@ export default function ProviderOrdersListPage() {
   const handleRefresh = async () => {
     setIsRefreshing(true);
     try {
-      await refresh(true);
+      await Promise.all([refresh(true), loadOrderWarranties()]);
       setToastType("success");
       setToastMessage("Daftar pesanan berhasil disegarkan.");
     } finally {
@@ -324,7 +503,7 @@ export default function ProviderOrdersListPage() {
     },
     {
       key: "status",
-      header: "Status & Garansi",
+      header: "Status",
       render: (order) => {
         const badge = getStagePill(order);
         const warranty = getServiceOrderWarrantyState(order);
@@ -340,13 +519,88 @@ export default function ProviderOrdersListPage() {
         );
       },
     },
+    ...(activeTab === "SELESAI"
+      ? ([
+          {
+            key: "warranty_and_claim",
+            header: "Garansi & Pengajuan",
+            render: (order: ServiceOrder) => {
+              const meta = getOrderWarrantyAndCases(order);
+              if (meta.linkedCases.length > 0) {
+                const latestCase = meta.linkedCases[0];
+                const targetTab = resolveProviderWarrantyTab(latestCase);
+                const isClosed = ["COMPLETED", "REJECTED", "CANCELLED"].includes(latestCase.mainStatus);
+                return (
+                  <div className="min-w-[170px] space-y-1" onClick={(e) => e.stopPropagation()}>
+                    <span
+                      className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold border whitespace-nowrap ${
+                        isClosed
+                          ? "bg-slate-100 text-slate-700 border-slate-300"
+                          : "bg-amber-100 text-amber-900 border-amber-300"
+                      }`}
+                    >
+                      <WarningCircle size={12} weight="bold" />
+                      <span>
+                        {isClosed ? "Klaim Selesai" : "Ada Pengajuan Klaim"} · #{latestCase.caseNumber}
+                      </span>
+                    </span>
+                    <div>
+                      <Link
+                        href={`/provider/warranty?tab=${targetTab}&search=${encodeURIComponent(order.orderNumber)}`}
+                        className="inline-flex items-center gap-1 text-[10px] font-bold text-[#0F4C81] hover:underline"
+                      >
+                        <span>Lihat di Garansi</span>
+                        <ArrowSquareOut size={11} weight="bold" />
+                      </Link>
+                    </div>
+                  </div>
+                );
+              }
+
+              if (meta.warranties.length > 0 || meta.localWarranty.hasWarranty) {
+                const isAct = meta.hasActiveWarranty;
+                const remDays =
+                  meta.apiActiveWarranty?.remaining_days ?? meta.localWarranty.remainingDays ?? 0;
+                return (
+                  <div className="min-w-[170px] space-y-1" onClick={(e) => e.stopPropagation()}>
+                    <span
+                      className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold border whitespace-nowrap ${
+                        isAct
+                          ? "bg-emerald-50 text-emerald-800 border-emerald-200"
+                          : "bg-slate-100 text-slate-600 border-slate-200"
+                      }`}
+                    >
+                      <ShieldCheck size={12} weight="bold" />
+                      <span>{isAct ? `Garansi Aktif (Sisa ${remDays} Hari)` : "Garansi Berakhir"}</span>
+                    </span>
+                    <div>
+                      <Link
+                        href={`/provider/warranty?tab=warranties&search=${encodeURIComponent(order.orderNumber)}`}
+                        className="inline-flex items-center gap-1 text-[10px] font-bold text-slate-600 hover:text-[#0F4C81] hover:underline"
+                      >
+                        <span>Daftar Garansi</span>
+                        <ArrowSquareOut size={11} weight="bold" />
+                      </Link>
+                    </div>
+                  </div>
+                );
+              }
+
+              return (
+                <span className="text-[11px] text-slate-400 font-medium whitespace-nowrap">
+                  Tanpa Garansi
+                </span>
+              );
+            },
+          },
+        ] as DataTableColumn<ServiceOrder>[])
+      : []),
     {
       key: "actions",
       header: "Aksi",
       align: "right",
       render: (order) => {
-        const isPendingDecision =
-          order.providerDecisionStatus === "PENDING" && order.status !== "CANCELLED";
+        const isPendingDecision = isOrderAwaitingProviderDecision(order);
         const needsAssignment =
           !isPendingDecision &&
           order.status !== "COMPLETED" &&
@@ -451,85 +705,174 @@ export default function ProviderOrdersListPage() {
           </div>
           <div className="p-3 rounded-2xl bg-emerald-50 border border-emerald-200">
             <span className="text-[11px] font-semibold text-emerald-800 block">Selesai (Garansi Aktif)</span>
-            <span className="text-lg font-black text-emerald-900">{tabBuckets.SELESAI_GARANSI.length}</span>
+            <span className="text-lg font-black text-emerald-900">{selesaiFilterCounts.activeWarranty}</span>
           </div>
         </div>
       </div>
 
-      {/* 7 Segmented Status Tabs */}
-      <div className="flex items-center gap-2 overflow-x-auto pb-1 scrollbar-none text-xs font-bold">
-        {tabItems.map((tab) => {
-          const active = activeTab === tab.key;
-          return (
-            <button
-              key={tab.key}
-              type="button"
-              onClick={() => setActiveTab(tab.key)}
-              className={`px-3.5 py-2 rounded-xl whitespace-nowrap transition inline-flex items-center gap-2 shrink-0 cursor-pointer border ${
-                active
-                  ? tab.emerald
-                    ? "bg-emerald-600 text-white border-emerald-600 shadow-2xs"
-                    : tab.alert
-                    ? "bg-amber-500 text-white border-amber-500 shadow-2xs"
-                    : "bg-[#0F4C81] text-white border-[#0F4C81] shadow-2xs"
-                  : tab.emerald
-                  ? "bg-emerald-50 text-emerald-800 border-emerald-200 hover:bg-emerald-100"
-                  : "bg-white text-slate-600 border-slate-200 hover:bg-slate-50 hover:text-slate-900"
-              }`}
-            >
-              <span>{tab.label}</span>
-              <span
-                className={`text-[10px] px-2 py-0.5 rounded-full font-extrabold ${
-                  active ? "bg-white/20 text-white" : "bg-slate-100 text-slate-700"
+      {/* 7 Segmented Status Tabs + Option B Sub-filters on Selesai */}
+      <div className="space-y-2.5">
+        <div className="flex items-center gap-2 overflow-x-auto pb-1 scrollbar-none text-xs font-bold">
+          {tabItems.map((tab) => {
+            const active = activeTab === tab.key;
+            return (
+              <button
+                key={tab.key}
+                type="button"
+                onClick={() => setActiveTab(tab.key)}
+                className={`px-3.5 py-2 rounded-xl whitespace-nowrap transition inline-flex items-center gap-2 shrink-0 cursor-pointer border ${
+                  active
+                    ? tab.emerald
+                      ? "bg-emerald-600 text-white border-emerald-600 shadow-2xs"
+                      : tab.alert
+                      ? "bg-amber-500 text-white border-amber-500 shadow-2xs"
+                      : "bg-[#0F4C81] text-white border-[#0F4C81] shadow-2xs"
+                    : tab.emerald
+                    ? "bg-emerald-50 text-emerald-800 border-emerald-200 hover:bg-emerald-100"
+                    : "bg-white text-slate-600 border-slate-200 hover:bg-slate-50 hover:text-slate-900"
                 }`}
               >
-                {tab.count}
+                <span>{tab.label}</span>
+                <span
+                  className={`text-[10px] px-2 py-0.5 rounded-full font-extrabold ${
+                    active ? "bg-white/20 text-white" : "bg-slate-100 text-slate-700"
+                  }`}
+                >
+                  {tab.count}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+
+        {activeTab === "SELESAI" && (
+          <div className="flex items-center gap-2 flex-wrap">
+            <button
+              type="button"
+              onClick={() => setSelesaiSubFilter("ALL")}
+              className={`px-3 py-1.5 rounded-xl text-xs font-bold transition cursor-pointer ${
+                selesaiSubFilter === "ALL"
+                  ? "bg-slate-900 text-white"
+                  : "bg-white border border-slate-200 text-slate-600 hover:bg-slate-50"
+              }`}
+            >
+              Semua Selesai ({selesaiFilterCounts.all})
+            </button>
+            <button
+              type="button"
+              onClick={() => setSelesaiSubFilter("ACTIVE_WARRANTY")}
+              className={`px-3 py-1.5 rounded-xl text-xs font-bold transition inline-flex items-center gap-1.5 cursor-pointer ${
+                selesaiSubFilter === "ACTIVE_WARRANTY"
+                  ? "bg-emerald-700 text-white"
+                  : selesaiFilterCounts.activeWarranty > 0
+                  ? "bg-emerald-50 text-emerald-800 border border-emerald-300 hover:bg-emerald-100"
+                  : "bg-white border border-slate-200 text-slate-600 hover:bg-slate-50"
+              }`}
+            >
+              <ShieldCheck size={14} weight="bold" />
+              <span>Garansi Aktif</span>
+              <span
+                className={`px-1.5 py-0.2 rounded-full text-[10px] font-extrabold ${
+                  selesaiSubFilter === "ACTIVE_WARRANTY"
+                    ? "bg-emerald-900 text-white"
+                    : "bg-emerald-200 text-emerald-900"
+                }`}
+              >
+                {selesaiFilterCounts.activeWarranty}
               </span>
             </button>
-          );
-        })}
+            <button
+              type="button"
+              onClick={() => setSelesaiSubFilter("HAS_CLAIM")}
+              className={`px-3 py-1.5 rounded-xl text-xs font-bold transition inline-flex items-center gap-1.5 cursor-pointer ${
+                selesaiSubFilter === "HAS_CLAIM"
+                  ? "bg-amber-600 text-white"
+                  : selesaiFilterCounts.hasClaim > 0
+                  ? "bg-amber-50 text-amber-800 border border-amber-300 hover:bg-amber-100"
+                  : "bg-white border border-slate-200 text-slate-600 hover:bg-slate-50"
+              }`}
+            >
+              <WarningCircle size={14} weight="bold" />
+              <span>Ada Pengajuan Klaim</span>
+              <span
+                className={`px-1.5 py-0.2 rounded-full text-[10px] font-extrabold ${
+                  selesaiSubFilter === "HAS_CLAIM"
+                    ? "bg-amber-800 text-white"
+                    : "bg-amber-200 text-amber-900"
+                }`}
+              >
+                {selesaiFilterCounts.hasClaim}
+              </span>
+            </button>
+          </div>
+        )}
       </div>
 
-      {/* Active Warranty Highlight Legend + Main DataTable */}
+      {/* Active Warranty & Claim Highlight Legend + Main DataTable */}
       <DataTable
         columns={columns}
         data={filteredOrders}
         rowKey={(order) => order.id}
         isLoading={isLoading && orders.length === 0}
         onRowClick={(order) => setSelectedOrder(order)}
-        rowClassName={(order) =>
-          getServiceOrderWarrantyState(order).isActive
-            ? "bg-emerald-50/75 hover:bg-emerald-100/70 [&_td:first-child]:border-l-4 [&_td:first-child]:border-l-emerald-500"
-            : ""
-        }
+        rowClassName={(order) => {
+          const meta = getOrderWarrantyAndCases(order);
+          if (meta.activeCase) return "bg-amber-50/55 hover:bg-amber-50";
+          if (meta.hasClaim) return "bg-slate-50/75";
+          if (meta.hasActiveWarranty) return "bg-emerald-50/35 hover:bg-emerald-50/60";
+          return "";
+        }}
         toolbarLeft={
-          <div className="relative w-full sm:w-80">
-            <MagnifyingGlass
-              size={15}
-              className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400"
-            />
-            <input
-              type="text"
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Cari nomor pesanan, pelanggan, layanan, atau teknisi..."
-              className="w-full h-9 pl-9 pr-3 rounded-xl border border-slate-200 bg-white text-xs focus:outline-none focus:ring-2 focus:ring-[#0F4C81]/20"
-            />
+          <div className="flex items-center gap-2 w-full sm:w-auto">
+            <div className="relative w-full sm:w-80">
+              <MagnifyingGlass
+                size={15}
+                className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400"
+              />
+              <input
+                type="text"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="Cari nomor pesanan, pelanggan, layanan, atau teknisi..."
+                className="w-full h-9 pl-9 pr-3 rounded-xl border border-slate-200 bg-white text-xs focus:outline-none focus:ring-2 focus:ring-[#0F4C81]/20"
+              />
+            </div>
+            {searchQuery && (
+              <button
+                type="button"
+                onClick={() => setSearchQuery("")}
+                className="px-2.5 h-9 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-bold text-slate-600 cursor-pointer"
+              >
+                Reset
+              </button>
+            )}
           </div>
         }
         toolbarRight={
-          <div className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-emerald-800 bg-emerald-50 px-2.5 py-1 rounded-lg border border-emerald-200">
-            <span className="w-2.5 h-2.5 rounded-xs bg-emerald-500" />
-            <span>Baris hijau: pesanan selesai dengan garansi masih aktif</span>
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-emerald-800 bg-emerald-50 px-2.5 py-1 rounded-lg border border-emerald-200">
+              <span className="w-2.5 h-2.5 rounded-xs bg-emerald-500" />
+              <span>Garansi aktif</span>
+            </div>
+            <div className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-amber-900 bg-amber-50 px-2.5 py-1 rounded-lg border border-amber-200">
+              <span className="w-2.5 h-2.5 rounded-xs bg-amber-500" />
+              <span>Ada pengajuan klaim</span>
+            </div>
           </div>
         }
         emptyTitle="Belum ada pesanan pada kategori ini"
         emptyDescription="Pesanan baru dari pelanggan atau hasil filter Anda akan tampil di tabel ini."
       />
 
-      <ProviderOrderDrawer
+      <ProviderOrderModal
         order={selectedOrder}
         onClose={() => setSelectedOrder(null)}
+        warrantyEntitlements={
+          selectedOrder ? getOrderWarrantyAndCases(selectedOrder).warranties : []
+        }
+        linkedCases={
+          selectedOrder ? getOrderWarrantyAndCases(selectedOrder).linkedCases : []
+        }
         onAcceptOrder={handleAcceptOrder}
         onRejectOrder={(ord) => {
           setSelectedOrder(null);
@@ -620,5 +963,13 @@ export default function ProviderOrdersListPage() {
         <Toast message={toastMessage} type={toastType} onClose={() => setToastMessage(null)} />
       )}
     </div>
+  );
+}
+
+export default function ProviderOrdersListPage() {
+  return (
+    <Suspense fallback={<div className="p-8 text-center text-slate-400">Memuat Pesanan Jasa...</div>}>
+      <ProviderOrdersContent />
+    </Suspense>
   );
 }

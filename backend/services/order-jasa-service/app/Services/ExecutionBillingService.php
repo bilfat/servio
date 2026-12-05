@@ -424,5 +424,70 @@ class ExecutionBillingService
 
         return $newAttemptResult;
     }
+
+    /**
+     * Switch payment channel (QRIS / VA_BCA / VA_MANDIRI / etc.) on an active UNPAID service obligation.
+     */
+    public function switchPaymentMethod(
+        AuthenticatedActor $actor,
+        string $orderId,
+        string $obligationId,
+        string $rawMethod
+    ): array {
+        $normalized = match (strtoupper(trim($rawMethod))) {
+            'VA_BCA', 'BCA_VA', 'MOCK_VA_BCA' => 'VA_BCA',
+            'VA_BNI', 'BNI_VA', 'MOCK_VA_BNI' => 'VA_BNI',
+            'VA_BRI', 'BRI_VA', 'MOCK_VA_BRI' => 'VA_BRI',
+            'VA_MANDIRI', 'MANDIRI_VA', 'MOCK_VA_MANDIRI' => 'VA_MANDIRI',
+            'VA_PERMATA', 'PERMATA_VA', 'MOCK_VA_PERMATA' => 'VA_PERMATA',
+            default => 'QRIS',
+        };
+
+        $order = ServiceOrder::where('id', $orderId)->firstOrFail();
+        if ($order->customer_id !== $actor->id && !$actor->isAdmin()) {
+            throw new HttpException(403, 'Anda tidak berwenang mengubah metode pembayaran pesanan ini.');
+        }
+
+        $obligation = ServicePaymentObligation::where('id', $obligationId)
+            ->where('order_id', $order->id)
+            ->firstOrFail();
+
+        if ($obligation->state === 'PAID') {
+            throw new HttpException(409, 'Tagihan ini sudah dibayar lunas.');
+        }
+
+        $attempt = $obligation->attempts()->where('is_current', true)->latest('attempt_no')->first()
+            ?? $obligation->attempts()->latest('attempt_no')->first();
+        if (!$attempt) {
+            throw new HttpException(404, 'Tidak ditemukan sesi pembayaran aktif untuk tagihan ini.');
+        }
+
+        $purposeLower = strtolower((string) $obligation->purpose);
+        $attemptSuffix = ($obligation->purpose === 'SERVICE_EXECUTION' && $attempt->attempt_no > 1)
+            ? "-att{$attempt->attempt_no}"
+            : '';
+        $checkoutGroupId = "CHK-JSA-{$order->id}-{$purposeLower}{$attemptSuffix}";
+
+        $intentData = $this->financeClient->switchCheckoutPaymentIntent($checkoutGroupId, $normalized);
+        $newPaymentId = (string) ($intentData['payment_id'] ?? '');
+        if ($newPaymentId === '') {
+            throw new HttpException(502, 'Gagal memperoleh tagihan baru dari layanan keuangan.');
+        }
+
+        DB::transaction(function () use ($attempt, $obligation, $newPaymentId, $normalized) {
+            $attempt->forceFill([
+                'finance_payment_id' => $newPaymentId,
+                'method' => $normalized,
+                'updated_at' => now(),
+            ])->save();
+
+            $obligation->forceFill([
+                'active_finance_payment_id' => $newPaymentId,
+                'updated_at' => now(),
+            ])->save();
+        });
+
+        return $intentData;
+    }
 }
 

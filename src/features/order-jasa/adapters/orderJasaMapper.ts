@@ -319,22 +319,21 @@ export function mapBackendOrderToServiceOrder(
 
   const paymentSummary: ServicePaymentSummary = {
     diagnosisPayment: {
+      obligationId: diagObligation?.id,
       invoiceNo: diagAttempt?.finance_invoice_ref || (diagAttempt as any)?.finance_payment_id || `INV-DIAG-${backendOrder.order_no}`,
       invoiceNumber: diagAttempt?.finance_invoice_ref || (diagAttempt as any)?.finance_payment_id || `INV-DIAG-${backendOrder.order_no}`,
       paymentId: diagAttempt?.finance_payment_id || (diagObligation as any)?.active_finance_payment_id || diagAttempt?.finance_invoice_ref || `INV-DIAG-${backendOrder.order_no}`,
       amount: diagnosisFee,
       status: isDiagPaid ? "PAID" : "PENDING",
-      method: "QRIS",
-      paymentMethod: "QRIS",
+      method: diagAttempt?.method && diagAttempt.method !== "MOCK" ? diagAttempt.method : "QRIS",
+      paymentMethod: diagAttempt?.method && diagAttempt.method !== "MOCK" ? diagAttempt.method : "QRIS",
       paymentReference: diagAttempt?.finance_payment_id || (diagObligation as any)?.active_finance_payment_id || `PAY-DIAG-${backendOrder.id}`,
-      qrPayload: "00020101021226580016ID.CO.SERVIO.WWW01189360099900000123455204581253033605802ID5913SERVIO PAY6007JAKARTA",
-      qrCodeUrl: "/brand/logo.png",
-      vaNumber: "827708123456789",
       expiresAt: diagAttempt?.expires_at || new Date(Date.now() + 6 * 3600 * 1000).toISOString(),
       paidAt: isDiagPaid ? (diagObligation?.paid_at || backendOrder.created_at) : undefined,
     } as any,
     executionPayment: (execObligation || hasCompletedExecution || !!rawBackendDiag)
       ? ({
+          obligationId: execObligation?.id,
           invoiceNo: execAttempt?.finance_invoice_ref || (execAttempt as any)?.finance_payment_id || `INV-EXEC-${backendOrder.order_no}`,
           invoiceNumber: execAttempt?.finance_invoice_ref || (execAttempt as any)?.finance_payment_id || `INV-EXEC-${backendOrder.order_no}`,
           paymentId: execAttempt?.finance_payment_id || (execObligation as any)?.active_finance_payment_id || execAttempt?.finance_invoice_ref || `INV-EXEC-${backendOrder.order_no}`,
@@ -346,11 +345,9 @@ export function mapBackendOrderToServiceOrder(
           policyName: execFeeSnapshot?.policy_name || "Kebijakan Layanan & Komisi Servis Jasa 2026",
           policyVersion: execFeeSnapshot?.policy_version || 1,
           status: isExecPaid ? "PAID" : (execObligation?.state === "OVERDUE" ? "OVERDUE" : "PENDING"),
-          method: "BCA_VA",
-          paymentMethod: "BCA_VA",
+          method: execAttempt?.method && execAttempt.method !== "MOCK" ? execAttempt.method : "QRIS",
+          paymentMethod: execAttempt?.method && execAttempt.method !== "MOCK" ? execAttempt.method : "QRIS",
           paymentReference: execAttempt?.finance_payment_id || (execObligation as any)?.active_finance_payment_id || `PAY-EXEC-${backendOrder.id}`,
-          virtualAccountNo: "827708123456789",
-          vaNumber: "827708123456789",
           expiresAt: execAttempt?.expires_at || new Date(Date.now() + 6 * 3600 * 1000).toISOString(),
           paidAt: isExecPaid ? (execObligation?.paid_at || new Date().toISOString()) : undefined,
         } as any)
@@ -640,7 +637,25 @@ export function mapBackendOrderToServiceOrder(
     },
     status,
     subStatus,
-    providerDecisionStatus: ((backendOrder as any).provider_decision_status as any) || "PENDING",
+    providerDecisionStatus: (() => {
+      const explicit = (backendOrder as any).provider_decision_status as "PENDING" | "ACCEPTED" | "REJECTED" | undefined;
+      if (explicit === "ACCEPTED" || explicit === "REJECTED") {
+        return explicit;
+      }
+      if (status === "CANCELLED" && (backendOrder as any).cancel_reason_code === "PROVIDER_REJECTED") {
+        return "REJECTED";
+      }
+      const alreadyProgressed =
+        status === "COMPLETED" ||
+        status === "IN_PROGRESS" ||
+        subStatus === "EXECUTION_PENDING" ||
+        subStatus === "PAYMENT_OVERDUE" ||
+        Boolean(assignment) ||
+        Boolean(mappedVisit) ||
+        Boolean(diagnosis) ||
+        Boolean(execution);
+      return alreadyProgressed ? "ACCEPTED" : "PENDING";
+    })(),
     providerDecisionAt: (backendOrder as any).provider_decision_at || null,
     providerRejectionReason: (backendOrder as any).provider_rejection_reason || null,
     cancellation:

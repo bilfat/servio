@@ -32,6 +32,7 @@ import {
   Wrench,
 } from "@phosphor-icons/react";
 import { financeApi } from "@/lib/servioApi";
+import { financeServiceApi } from "@/lib/financeServiceApi";
 import { orderBarangApi, AdminOrderDetailEntity } from "@/lib/orderBarangApi";
 import { BackendPaymentIntent } from "@/types/finance";
 import { Toast } from "@/components/feedback/Toast";
@@ -62,6 +63,34 @@ export default function PaymentGatewayOperationsPage() {
   const [simulationPayment, setSimulationPayment] = useState<BackendPaymentIntent | null>(null);
   const [simulationOutcome, setSimulationOutcome] = useState<"PAID" | "FAILED">("PAID");
   const [isSimulating, setIsSimulating] = useState(false);
+  const [syncingPaymentId, setSyncingPaymentId] = useState<string | null>(null);
+  const [isResendingReceipt, setIsResendingReceipt] = useState(false);
+
+  const handleOpsSyncStatus = async (paymentId: string) => {
+    setSyncingPaymentId(paymentId);
+    try {
+      const res = await financeServiceApi.ops.syncPaymentStatus(paymentId);
+      setToastMessage(res.data?.message || "Status pembayaran berhasil disinkronkan.");
+      await fetchPayments(true);
+    } catch (err: any) {
+      setToastMessage(err?.message || "Gagal menyinkronkan status transaksi.");
+    } finally {
+      setSyncingPaymentId(null);
+    }
+  };
+
+  const handleOpsResendReceipt = async (paymentId: string) => {
+    setIsResendingReceipt(true);
+    try {
+      const res = await financeServiceApi.ops.resendPaymentReceipt(paymentId);
+      setToastMessage(res.data?.message || "Struk email berhasil dikirim ulang.");
+      await fetchPayments(true);
+    } catch (err: any) {
+      setToastMessage(err?.message || "Gagal mengirim ulang struk email.");
+    } finally {
+      setIsResendingReceipt(false);
+    }
+  };
 
   // 05B Simulation & Detail
   const [simulation05BRow, setSimulation05BRow] = useState<{
@@ -83,7 +112,11 @@ export default function PaymentGatewayOperationsPage() {
   const [paymentOrders, setPaymentOrders] = useState<AdminOrderDetailEntity[]>([]);
   const [loadingOrders, setLoadingOrders] = useState(false);
 
+  const isFetchingPaymentsRef = React.useRef(false);
+
   const fetchPayments = async (isBackground = false) => {
+    if (isBackground && isFetchingPaymentsRef.current) return;
+    isFetchingPaymentsRef.current = true;
     try {
       if (!isBackground) setLoading(true);
       setError(null);
@@ -115,6 +148,7 @@ export default function PaymentGatewayOperationsPage() {
         setError(err instanceof Error ? err.message : "Gagal memuat log pembayaran.");
       }
     } finally {
+      isFetchingPaymentsRef.current = false;
       if (!isBackground) setLoading(false);
     }
   };
@@ -125,7 +159,7 @@ export default function PaymentGatewayOperationsPage() {
       if (typeof document !== "undefined" && !document.hidden) {
         fetchPayments(true);
       }
-    }, 4000);
+    }, 15000);
     return () => clearInterval(interval);
   }, [statusFilter, methodFilter, currentPage]);
 
@@ -572,9 +606,7 @@ export default function PaymentGatewayOperationsPage() {
           >
             <option value="ALL">Semua Metode</option>
             <option value="QRIS">QRIS</option>
-            <option value="BCA_VA">BCA Virtual Account</option>
-            <option value="MANDIRI_VA">Mandiri Virtual Account</option>
-            <option value="BRI_VA">BRI Virtual Account</option>
+            <option value="VA">Semua Virtual Account</option>
           </select>
         </div>
       </div>
@@ -715,9 +747,20 @@ export default function PaymentGatewayOperationsPage() {
                 {filteredPayments.map((payment) => (
                   <tr key={payment.id} className="hover:bg-slate-50/60 transition-colors">
                     <td className="py-4 px-5">
-                      <div className="font-mono font-bold text-slate-900">{payment.id}</div>
-                      <span className="text-[10px] text-slate-400 font-mono">
-                        Provider: {payment.provider}
+                      <div className="flex items-center gap-1.5">
+                        <span className="font-mono font-bold text-slate-900">{payment.id}</span>
+                        <span
+                          className={`text-[9px] font-bold px-1.5 py-0.5 rounded ${
+                            payment.is_real_payment
+                              ? "bg-emerald-100 text-emerald-800"
+                              : "bg-slate-100 text-slate-600"
+                          }`}
+                        >
+                          {payment.is_real_payment ? "SANDBOX" : "MOCK"}
+                        </span>
+                      </div>
+                      <span className="text-[10px] text-slate-400 font-mono block">
+                        Ref: {payment.provider_reference || "-"}
                       </span>
                     </td>
 
@@ -732,32 +775,55 @@ export default function PaymentGatewayOperationsPage() {
                         ) : (
                           <CreditCard className="w-4 h-4 text-emerald-700" />
                         )}
-                        <span>{payment.method}</span>
+                        <span>{payment.channel_code || payment.method}</span>
                       </div>
+                      {(payment.gateway_fee_idr ?? 0) > 0 && (
+                        <span className="text-[10px] text-slate-500 block">
+                          Biaya Metode: Rp {(payment.gateway_fee_idr ?? 0).toLocaleString("id-ID")}
+                        </span>
+                      )}
                     </td>
 
-                    <td className="py-4 px-4">
-                      <span className="font-black text-slate-900">
+                    <td className="py-4 px-4 tabular-nums">
+                      <span className="font-black text-slate-900 block">
                         Rp {payment.amount_idr.toLocaleString("id-ID")}
                       </span>
+                      {(payment.base_amount_idr ?? 0) > 0 && (payment.gateway_fee_idr ?? 0) > 0 && (
+                        <span className="text-[10px] text-slate-400">
+                          Pokok: Rp {(payment.base_amount_idr ?? 0).toLocaleString("id-ID")}
+                        </span>
+                      )}
                     </td>
 
                     <td className="py-4 px-4">
-                      <span
-                        className={`px-2 py-0.5 rounded-full text-[10px] font-black inline-block mb-1 ${
-                          payment.status === "PAID"
-                            ? "bg-emerald-100 text-emerald-800"
-                            : payment.status === "PENDING"
-                            ? "bg-amber-100 text-amber-800"
-                            : payment.status === "EXPIRED"
-                            ? "bg-slate-100 text-slate-700"
-                            : payment.status === "PARTIALLY_REFUNDED" || payment.status === "REFUNDED"
-                            ? "bg-purple-100 text-purple-800"
-                            : "bg-rose-100 text-rose-800"
-                        }`}
-                      >
-                        {payment.status}
-                      </span>
+                      <div className="flex flex-wrap items-center gap-1 mb-1">
+                        <span
+                          className={`px-2 py-0.5 rounded-full text-[10px] font-black inline-block ${
+                            payment.status === "PAID"
+                              ? "bg-emerald-100 text-emerald-800"
+                              : payment.status === "PENDING"
+                              ? "bg-amber-100 text-amber-800"
+                              : payment.status === "EXPIRED"
+                              ? "bg-slate-100 text-slate-700"
+                              : payment.status === "PARTIALLY_REFUNDED" || payment.status === "REFUNDED"
+                              ? "bg-purple-100 text-purple-800"
+                              : "bg-rose-100 text-rose-800"
+                          }`}
+                        >
+                          {payment.status}
+                        </span>
+                        {payment.status === "PAID" && payment.email_receipt_status && (
+                          <span
+                            className={`px-2 py-0.5 rounded-full text-[9px] font-bold ${
+                              payment.email_receipt_status === "SENT"
+                                ? "bg-sky-100 text-sky-800"
+                                : "bg-amber-100 text-amber-800"
+                            }`}
+                          >
+                            {payment.email_receipt_status === "SENT" ? "Struk Terkirim" : "Struk Pending"}
+                          </span>
+                        )}
+                      </div>
                       <div className="text-[10px] text-slate-400">
                         {payment.paid_at
                           ? `Dibayar: ${new Date(payment.paid_at).toLocaleString("id-ID")}`
@@ -777,8 +843,20 @@ export default function PaymentGatewayOperationsPage() {
                           Rincian
                         </Button>
 
-                        {/* Demo simulator only for PENDING payments in testing/demo mode */}
-                        {payment.status === "PENDING" && (
+                        {payment.status === "PENDING" && payment.is_real_payment && (
+                          <Button
+                            variant="secondary"
+                            size="sm"
+                            disabled={syncingPaymentId === payment.id}
+                            onClick={() => handleOpsSyncStatus(payment.id)}
+                            className="text-xs text-[#0F4C81] border border-sky-200 bg-sky-50 hover:bg-sky-100 rounded-xl"
+                          >
+                            <ArrowsClockwise className={`w-3.5 h-3.5 mr-1 ${syncingPaymentId === payment.id ? "animate-spin" : ""}`} />
+                            Sinkron Status
+                          </Button>
+                        )}
+
+                        {payment.status === "PENDING" && !payment.is_real_payment && (
                           <Button
                             variant="primary"
                             size="sm"
@@ -1126,6 +1204,14 @@ export default function PaymentGatewayOperationsPage() {
                     Rp {(breakdownData?.appFee || 0).toLocaleString("id-ID")}
                   </strong>
                 </div>
+                {(selectedPayment.gateway_fee_idr ?? 0) > 0 && (
+                  <div className="flex justify-between text-slate-600">
+                    <span>Biaya Metode Pembayaran ({selectedPayment.channel_code || selectedPayment.method}):</span>
+                    <strong className="text-slate-900 tabular-nums">
+                      Rp {(selectedPayment.gateway_fee_idr ?? 0).toLocaleString("id-ID")}
+                    </strong>
+                  </div>
+                )}
                 {(breakdownData?.taxTotal || 0) > 0 && (
                   <div className="flex justify-between text-slate-600">
                     <span>Pajak (PPN):</span>
@@ -1142,13 +1228,34 @@ export default function PaymentGatewayOperationsPage() {
                       Total Nominal Pembayaran
                     </span>
                     <span className="text-[10px] text-slate-400 font-medium">
-                      Status: {selectedPayment.status} • Metode: {selectedPayment.method}
+                      Status: {selectedPayment.status} • Metode: {selectedPayment.channel_code || selectedPayment.method}
                     </span>
                   </div>
-                  <span className="text-xl font-black text-[#0F4C81]">
+                  <span className="text-xl font-black text-[#0F4C81] tabular-nums">
                     Rp {selectedPayment.amount_idr.toLocaleString("id-ID")}
                   </span>
                 </div>
+
+                {selectedPayment.status === "PAID" && (
+                  <div className="pt-3 border-t border-slate-100 flex items-center justify-between gap-2">
+                    <span className="text-[11px] text-slate-600">
+                      Status Struk Email:{" "}
+                      <strong className={selectedPayment.email_receipt_status === "SENT" ? "text-emerald-700" : "text-amber-700"}>
+                        {selectedPayment.email_receipt_status === "SENT" ? "Terkirim via Brevo" : selectedPayment.email_receipt_status || "Belum Terkirim"}
+                      </strong>
+                    </span>
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      disabled={isResendingReceipt}
+                      onClick={() => handleOpsResendReceipt(selectedPayment.id)}
+                      className="text-xs"
+                    >
+                      <ArrowsClockwise className={`w-3.5 h-3.5 mr-1 ${isResendingReceipt ? "animate-spin" : ""}`} />
+                      {isResendingReceipt ? "Mengirim..." : "Kirim Ulang Struk Email"}
+                    </Button>
+                  </div>
+                )}
               </div>
 
               {/* Proteksi Rekening Escrow Platform */}

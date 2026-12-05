@@ -21,6 +21,7 @@ Route::prefix('v1/order-jasa')->group(function () {
         Route::get('/orders/{id}/timeline', [CustomerOrderController::class, 'timeline']);
         Route::get('/orders/{id}/payments', [CustomerOrderController::class, 'payments']);
         Route::post('/orders/{id}/payments/retry', [CustomerOrderController::class, 'retryPayment'])->middleware('order_jasa.idempotency');
+        Route::post('/orders/{id}/payments/switch-method', [CustomerOrderController::class, 'switchPaymentMethod']);
         Route::post('/orders', [CustomerOrderController::class, 'create'])->middleware('order_jasa.idempotency');
         Route::post('/orders/{id}/complete', [CustomerOrderController::class, 'complete'])->middleware('order_jasa.idempotency');
         Route::post('/orders/{id}/cancel', [CustomerOrderController::class, 'cancel'])->middleware('order_jasa.idempotency');

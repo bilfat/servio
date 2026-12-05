@@ -35,7 +35,7 @@ class ProviderOrderResource extends JsonResource
             'diagnosis_fee_idr' => $this->diagnosis_fee_idr,
             'status' => $this->status,
             'phase' => $this->phase,
-            'provider_decision_status' => $this->provider_decision_status ?? 'PENDING',
+            'provider_decision_status' => $this->resolveProviderDecisionStatus($attempt),
             'provider_decision_at' => $this->provider_decision_at?->toIso8601String(),
             'provider_decision_by' => $this->provider_decision_by,
             'provider_rejection_reason' => $this->provider_rejection_reason,
@@ -153,5 +153,48 @@ class ProviderOrderResource extends JsonResource
         } catch (\Throwable) {}
 
         return 'sukses gembira';
+    }
+
+    private function resolveProviderDecisionStatus(mixed $attempt): string
+    {
+        $explicit = $this->provider_decision_status;
+        if ($explicit === 'ACCEPTED' || $explicit === 'REJECTED') {
+            return $explicit;
+        }
+
+        if ($this->status === 'CANCELLED' && $this->cancel_reason_code === 'PROVIDER_REJECTED') {
+            return 'REJECTED';
+        }
+
+        $progressedStatuses = [
+            'COMPLETED',
+            'IN_PROGRESS',
+            'ASSIGNED_WAITING_WORKER',
+            'DISPATCHED_WAITING_ACCEPTANCE',
+            'WORKER_ACCEPTED',
+            'WORKER_ON_THE_WAY',
+            'WORKER_OTW',
+            'WORKER_ARRIVED',
+            'DIAGNOSIS_IN_PROGRESS',
+            'DIAGNOSIS_SUBMITTED',
+            'PRICE_APPROVED',
+            'CONSENT_APPROVED',
+            'DIAGNOSIS_APPROVED',
+            'EXECUTION_IN_PROGRESS',
+            'WORKER_FINISHED',
+            'EXECUTION_FINISHED',
+            'PAYMENT_PENDING',
+            'PAYMENT_OVERDUE',
+            'EXECUTION_PAID',
+            'PAID_WAITING_COMPLETION',
+            'VISIT_CLOSED',
+            'AWAITING_CUSTOMER_CONFIRMATION',
+        ];
+
+        if ($attempt !== null || in_array((string) $this->status, $progressedStatuses, true)) {
+            return 'ACCEPTED';
+        }
+
+        return 'PENDING';
     }
 }

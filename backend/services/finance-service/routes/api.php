@@ -7,7 +7,9 @@ use App\Http\Controllers\CustomerPaymentController;
 use App\Http\Controllers\DemoSimulationController;
 use App\Http\Controllers\FeePolicyController;
 use App\Http\Controllers\HealthController;
+use App\Http\Controllers\MidtransWebhookController;
 use App\Http\Controllers\OpsFinanceController;
+use App\Http\Controllers\PaymentConfigurationController;
 use App\Http\Controllers\SPayController;
 use App\Http\Controllers\WithdrawalController;
 use Illuminate\Support\Facades\Route;
@@ -15,6 +17,18 @@ use Illuminate\Support\Facades\Route;
 Route::prefix('v1/finance')->group(function () {
     // Health Check
     Route::get('/health', [HealthController::class, 'check']);
+
+    // Official Gateway Webhook (SHA-512 signature verified)
+    Route::post('/webhooks/midtrans', [MidtransWebhookController::class, 'handle']);
+
+    // Active Servio Payment Channels & Option B Fees
+    Route::get('/payment-channels/active', [PaymentConfigurationController::class, 'activeChannels']);
+
+    // Payment Configuration (Finance Ops & CEO Read)
+    Route::get('/payment-configuration', [PaymentConfigurationController::class, 'index'])
+        ->middleware(['finance.auth', 'finance.role:FINANCE_PAYMENT_OPS,CEO_PRODUCT_OWNER']);
+    Route::post('/payment-configuration/{code}', [PaymentConfigurationController::class, 'upsert'])
+        ->middleware(['finance.auth', 'finance.role:FINANCE_PAYMENT_OPS']);
 
     // Tax References (Authenticated)
     Route::get('/tax-references', [FeePolicyController::class, 'taxReferences'])
@@ -50,6 +64,9 @@ Route::prefix('v1/finance')->group(function () {
         ->middleware('finance.auth');
 
     Route::get('/payments/{payment_id}/receipt', [CustomerPaymentController::class, 'receipt'])
+        ->middleware('finance.auth');
+
+    Route::post('/payments/{payment_id}/sync-status', [CustomerPaymentController::class, 'syncStatus'])
         ->middleware('finance.auth');
 
     Route::get('/me/refunds', [CustomerPaymentController::class, 'customerRefunds'])
@@ -103,6 +120,11 @@ Route::prefix('v1/finance')->group(function () {
     // Ops Finance
     Route::prefix('ops')->middleware(['finance.auth', 'finance.role:FINANCE_PAYMENT_OPS'])->group(function () {
         Route::get('/payments', [OpsFinanceController::class, 'payments']);
+        Route::post('/payments/{payment_id}/sync-status', [OpsFinanceController::class, 'syncPaymentStatus']);
+        Route::post('/payments/{payment_id}/resend-receipt', [OpsFinanceController::class, 'resendPaymentReceipt']);
+        Route::get('/payment-configuration', [PaymentConfigurationController::class, 'index']);
+        Route::post('/payment-configuration/test-connection', [PaymentConfigurationController::class, 'testGatewayConnection']);
+        Route::post('/payment-configuration/{code}', [PaymentConfigurationController::class, 'upsert']);
         Route::get('/payment-allocations', [OpsFinanceController::class, 'paymentAllocations']);
         Route::get('/refunds', [OpsFinanceController::class, 'refunds']);
         Route::get('/refunds/{id}', [OpsFinanceController::class, 'showRefund']);

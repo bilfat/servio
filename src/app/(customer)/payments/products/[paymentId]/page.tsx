@@ -33,7 +33,9 @@ import {
   PaymentProjectionResponse,
   PaymentIntentResponse,
 } from "@/lib/orderBarangApi";
-import { financeServiceApi, FinancePaymentDetail } from "@/lib/financeServiceApi";
+import { financeServiceApi, FinancePaymentDetail, ActivePaymentChannel } from "@/lib/financeServiceApi";
+
+type BankOption = "BCA" | "BRI" | "MANDIRI" | "BNI" | "PERMATA";
 
 function ProductPaymentContent() {
   const params = useParams();
@@ -54,8 +56,9 @@ function ProductPaymentContent() {
 
   // Method selection
   const [selectedMethod, setSelectedMethod] = useState<"QRIS" | "VA">("QRIS");
-  const [selectedBank, setSelectedBank] = useState<"BCA" | "BRI" | "MANDIRI" | "BNI">("BCA");
+  const [selectedBank, setSelectedBank] = useState<BankOption>("BCA");
   const [isSwitchingMethod, setIsSwitchingMethod] = useState(false);
+  const [activeChannels, setActiveChannels] = useState<ActivePaymentChannel[]>([]);
 
   // Modals & toast
   const [toastMessage, setToastMessage] = useState<string | null>(null);
@@ -89,7 +92,17 @@ function ProductPaymentContent() {
           try {
             const finRes = await financeServiceApi.customer.getPayment(finPaymentId);
             if (finRes.data) {
-              setFinancePayment(finRes.data as FinancePaymentDetail);
+              const fd = finRes.data as FinancePaymentDetail;
+              setFinancePayment(fd);
+              if (fd.method === "VA" || fd.channel_code?.startsWith("VA_")) {
+                setSelectedMethod("VA");
+                const bank = (fd.payment_instruction?.bank_code || fd.channel_code?.replace("VA_", "") || "BCA").toUpperCase();
+                if (["BCA", "BRI", "MANDIRI", "BNI", "PERMATA"].includes(bank)) {
+                  setSelectedBank(bank as BankOption);
+                }
+              } else {
+                setSelectedMethod("QRIS");
+              }
             }
           } catch (e) {
             console.warn("Could not load direct Finance payment:", e);
@@ -125,13 +138,25 @@ function ProductPaymentContent() {
     fetchPaymentData();
   }, [fetchPaymentData]);
 
+  useEffect(() => {
+    financeServiceApi.customer
+      .getActiveChannels()
+      .then((res) => {
+        if (res.data?.channels) {
+          setActiveChannels(res.data.channels);
+        }
+      })
+      .catch(() => {});
+  }, []);
+
   // Request or update payment intent when method changes
-  const switchPaymentMethod = async (method: "QRIS" | "VA", bank?: "BCA" | "BRI" | "MANDIRI" | "BNI") => {
+  const switchPaymentMethod = async (method: "QRIS" | "VA", bank?: BankOption) => {
     if (!checkoutGroup) return;
 
     setIsSwitchingMethod(true);
     try {
-      const intentMethod = method === "QRIS" ? "QRIS" : `MOCK_VA_${bank || selectedBank}`;
+      const targetBank = bank || selectedBank;
+      const intentMethod = method === "QRIS" ? "QRIS" : `VA_${targetBank}`;
       const res = await orderBarangApi.customer.createPaymentIntent(
         checkoutGroup.id,
         intentMethod as any
@@ -146,6 +171,32 @@ function ProductPaymentContent() {
       setToastMessage(err?.message || "Gagal memperbarui metode pembayaran.");
     } finally {
       setIsSwitchingMethod(false);
+    }
+  };
+
+  // Manual sync check against Core API
+  const handleManualCheckStatus = async () => {
+    const finId =
+      financePayment?.payment_id ||
+      paymentProjection?.finance_payment_id ||
+      (checkoutGroup as any)?.finance_payment_id;
+
+    setIsRefreshing(true);
+    try {
+      if (finId) {
+        const syncRes = await financeServiceApi.customer.syncPaymentStatus(finId);
+        if (syncRes.data) {
+          setFinancePayment(syncRes.data as FinancePaymentDetail);
+          if (syncRes.data.sync_message) {
+            setToastMessage(syncRes.data.sync_message);
+          }
+        }
+      }
+      await fetchPaymentData(false);
+    } catch (err: any) {
+      setToastMessage(err?.message || "Gagal memeriksa status pembayaran.");
+    } finally {
+      setIsRefreshing(false);
     }
   };
 
@@ -191,36 +242,34 @@ function ProductPaymentContent() {
 
   // Status flags
   const paymentStatus =
-    financePayment?.payment_status || paymentProjection?.payment_status || checkoutGroup?.payment_status_projection || "PENDING";
+    financePayment?.status || financePayment?.payment_status || paymentProjection?.payment_status || checkoutGroup?.payment_status_projection || "PENDING";
   const isPaid = paymentStatus === "PAID";
   const isExpired = paymentStatus === "EXPIRED" || remainingSeconds <= 0;
   const isFailed = paymentStatus === "FAILED";
   const isCancelled = paymentStatus === "REFUNDED";
 
-  // Virtual account / QR display
+  // Virtual account / QR / Mandiri E-Channel display
+  const instruction = financePayment?.payment_instruction || (paymentIntent as any)?.payment_instruction || {};
+  const isMandiriBill = instruction?.type === "SERVIO_MANDIRI_BILL" || (selectedMethod === "VA" && selectedBank === "MANDIRI" && Boolean(instruction?.biller_code));
+  const billerCode = instruction?.biller_code || "";
+  const billKey = instruction?.bill_key || "";
+  const qrUrl = instruction?.qr_url || "";
+  const qrString = instruction?.qr_string || financePayment?.qr_code_data || "";
+
   const vaNumber = useMemo(() => {
+    if (instruction?.va_number) return instruction.va_number;
     if (paymentIntent?.virtual_account_number) return paymentIntent.virtual_account_number;
     if (financePayment?.virtual_account_number) return financePayment.virtual_account_number;
-    switch (selectedBank) {
-      case "BCA":
-        return "3901 0812 9876 5432";
-      case "BNI":
-        return "8810 0812 9876 5432";
-      case "BRI":
-        return "1280 0812 9876 5432";
-      case "MANDIRI":
-        return "8902 0812 9876 5432";
-      default:
-        return "8801 0812 9876 5432";
-    }
-  }, [paymentIntent, financePayment, selectedBank]);
+    return "";
+  }, [instruction, paymentIntent, financePayment]);
 
-  const handleCopyVa = () => {
+  const handleCopyText = (val: string, label: string) => {
+    if (!val) return;
     if (typeof navigator !== "undefined" && navigator.clipboard) {
-      navigator.clipboard.writeText(vaNumber.replace(/\s+/g, ""));
+      navigator.clipboard.writeText(val);
     }
     setIsCopied(true);
-    setToastMessage("Nomor Virtual Account berhasil disalin!");
+    setToastMessage(`${label} berhasil disalin!`);
     setTimeout(() => setIsCopied(false), 2500);
   };
 
@@ -244,8 +293,12 @@ function ProductPaymentContent() {
     }
   };
 
+  const basePayable =
+    financePayment?.base_amount_idr ?? paymentProjection?.amount_idr ?? checkoutGroup?.customer_total_idr ?? 0;
+  const gatewayFeeIdr = Number(financePayment?.gateway_fee_idr ?? 0);
   const grandTotal =
-    financePayment?.total_payable_idr || paymentProjection?.amount_idr || checkoutGroup?.customer_total_idr || 0;
+    Number(financePayment?.amount_idr || financePayment?.total_payable_idr) ||
+    Number(basePayable) + gatewayFeeIdr;
   const ordersList: CheckoutCreatedOrder[] = checkoutGroup?.orders || (checkoutGroup as any)?.merchant_orders || [];
 
   const totalItemsCount = useMemo(() => {
@@ -261,9 +314,9 @@ function ProductPaymentContent() {
   }, [ordersList]);
 
   const platformFee = useMemo(() => {
-    const calculatedFee = Number(grandTotal) - (itemsSubtotal + shippingSubtotal);
+    const calculatedFee = Number(basePayable) - (itemsSubtotal + shippingSubtotal);
     return Math.max(0, calculatedFee);
-  }, [grandTotal, itemsSubtotal, shippingSubtotal]);
+  }, [basePayable, itemsSubtotal, shippingSubtotal]);
 
   if (isLoading) {
     return (
@@ -332,14 +385,28 @@ function ProductPaymentContent() {
                 <span>No. CheckoutGroup:</span>
                 <span className="font-mono font-bold text-slate-900">{checkoutGroup.checkout_group_number || checkoutGroup.id}</span>
               </div>
+              {gatewayFeeIdr > 0 && (
+                <div className="flex items-center justify-between text-xs text-slate-500 pb-2 border-b border-slate-200">
+                  <span>Biaya Metode Pembayaran:</span>
+                  <span className="font-semibold text-slate-800 tabular-nums">{formatRupiah(gatewayFeeIdr)}</span>
+                </div>
+              )}
               <div className="flex items-center justify-between text-xs text-slate-500 pb-2 border-b border-slate-200">
                 <span>Total Dibayar:</span>
-                <span className="font-bold text-[#0F4C81] text-sm">{formatRupiah(grandTotal)}</span>
+                <span className="font-bold text-[#0F4C81] text-sm tabular-nums">{formatRupiah(grandTotal)}</span>
               </div>
-              <div className="flex items-center justify-between text-xs text-slate-500">
+              <div className="flex items-center justify-between text-xs text-slate-500 pb-2 border-b border-slate-200">
                 <span>Waktu Pembayaran:</span>
                 <span className="font-medium text-slate-700">
                   {financePayment?.paid_at || paymentProjection?.paid_at || "Terkonfirmasi"}
+                </span>
+              </div>
+              <div className="flex items-center justify-between text-xs text-slate-500">
+                <span>Struk Email Resmi:</span>
+                <span className="font-semibold text-emerald-700">
+                  {financePayment?.email_receipt_status === "SENT"
+                    ? "Terkirim ke email terdaftar Anda"
+                    : "Diproses oleh sistem notifikasi Servio"}
                 </span>
               </div>
             </div>
@@ -624,7 +691,13 @@ function ProductPaymentContent() {
                   {platformFee > 0 && (
                     <div className="flex items-center justify-between text-slate-600">
                       <span>Biaya Kebijakan Layanan Platform</span>
-                      <span className="font-semibold text-slate-800">{formatRupiah(platformFee)}</span>
+                      <span className="font-semibold text-slate-800 tabular-nums">{formatRupiah(platformFee)}</span>
+                    </div>
+                  )}
+                  {gatewayFeeIdr > 0 && (
+                    <div className="flex items-center justify-between text-slate-600">
+                      <span>Biaya Metode Pembayaran</span>
+                      <span className="font-semibold text-slate-800 tabular-nums">{formatRupiah(gatewayFeeIdr)}</span>
                     </div>
                   )}
                 </div>
@@ -662,7 +735,7 @@ function ProductPaymentContent() {
                   </div>
                 </div>
                 <span className="text-[10px] font-bold text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded border border-emerald-200">
-                  Sistem Pembayaran Finance Modul 06
+                  Pembayaran Otomatis Servio
                 </span>
               </div>
 
@@ -705,18 +778,32 @@ function ProductPaymentContent() {
               {/* QRIS Container */}
               {selectedMethod === "QRIS" && (
                 <div className="bg-slate-50/60 rounded-xl border border-slate-200/80 p-4 text-center space-y-2.5">
-                  <div className="w-36 h-36 mx-auto bg-white p-2 rounded-xl border border-slate-200 shadow-2xs flex flex-col items-center justify-center">
-                    <QrCode size={105} weight="fill" className="text-slate-800" />
-                    <span className="text-[8px] font-bold text-slate-400 mt-1 uppercase tracking-wider">
-                      QRIS PEMBAYARAN SERVIO
-                    </span>
+                  <div className="w-44 h-44 mx-auto bg-white p-2.5 rounded-xl border border-slate-200 shadow-2xs flex flex-col items-center justify-center overflow-hidden">
+                    {qrUrl ? (
+                      <img
+                        src={qrUrl}
+                        alt="Kode QR Pembayaran Servio"
+                        className="w-full h-full object-contain"
+                      />
+                    ) : qrString ? (
+                      <img
+                        src={`https://api.qrserver.com/v1/create-qr-code/?size=160x160&data=${encodeURIComponent(qrString)}`}
+                        alt="Kode QR Pembayaran Servio"
+                        className="w-full h-full object-contain"
+                      />
+                    ) : (
+                      <QrCode size={115} weight="fill" className="text-slate-800" />
+                    )}
                   </div>
+                  <span className="text-[9px] font-bold text-slate-500 uppercase tracking-wider block">
+                    QRIS PEMBAYARAN SERVIO
+                  </span>
                   <div className="space-y-0.5">
                     <p className="text-xs font-bold text-slate-800">
                       Scan kode QRIS di atas dengan aplikasi e-Wallet atau Mobile Banking
                     </p>
                     <p className="text-[11px] text-slate-500">
-                      Nominal pas: <strong className="text-slate-900">{formatRupiah(grandTotal)}</strong>
+                      Nominal pas: <strong className="text-slate-900 tabular-nums">{formatRupiah(grandTotal)}</strong>
                     </p>
                   </div>
                 </div>
@@ -726,14 +813,14 @@ function ProductPaymentContent() {
               {selectedMethod === "VA" && (
                 <div className="space-y-2.5">
                   {/* Bank selector tabs */}
-                  <div className="grid grid-cols-4 gap-1.5">
-                    {(["BCA", "BRI", "MANDIRI", "BNI"] as const).map((b) => (
+                  <div className="grid grid-cols-5 gap-1.5">
+                    {(["BCA", "MANDIRI", "BRI", "BNI", "PERMATA"] as const).map((b) => (
                       <button
                         key={b}
                         type="button"
                         onClick={() => switchPaymentMethod("VA", b)}
                         disabled={isSwitchingMethod}
-                        className={`py-1.5 px-2 rounded-lg border text-xs font-bold transition cursor-pointer ${
+                        className={`py-1.5 px-1.5 rounded-lg border text-[11px] font-bold transition cursor-pointer ${
                           selectedBank === b
                             ? "border-[#0F4C81] bg-sky-50 text-[#0F4C81] ring-1 ring-[#0F4C81]"
                             : "border-slate-200 hover:bg-slate-50 text-slate-700 bg-white"
@@ -744,27 +831,66 @@ function ProductPaymentContent() {
                     ))}
                   </div>
 
-                  <div className="p-3 rounded-xl bg-slate-50/70 border border-slate-200 space-y-1.5">
-                    <div className="flex items-center justify-between text-xs text-slate-500">
-                      <span>Nomor Virtual Account ({selectedBank}):</span>
-                      <span className="text-[10px] font-bold text-amber-700 bg-amber-50 px-2 py-0.5 rounded border border-amber-200">
-                        Akun Mock
-                      </span>
+                  {isMandiriBill ? (
+                    <div className="p-3 rounded-xl bg-slate-50/70 border border-slate-200 space-y-2">
+                      <div className="flex items-center justify-between text-xs text-slate-500">
+                        <span>Mandiri Bill Payment:</span>
+                        <span className="text-[10px] font-bold text-sky-700 bg-sky-50 px-2 py-0.5 rounded border border-sky-200">
+                          {financePayment?.is_real_payment ? "Sandbox Aktif" : "Simulasi"}
+                        </span>
+                      </div>
+                      <div className="grid grid-cols-2 gap-2">
+                        <div className="bg-white p-2.5 rounded-xl border border-slate-200">
+                          <span className="text-[10px] text-slate-400 block">Kode Perusahaan</span>
+                          <div className="flex items-center justify-between gap-2 mt-0.5">
+                            <span className="text-sm font-bold font-mono text-slate-900">{billerCode || "-"}</span>
+                            <button
+                              type="button"
+                              onClick={() => handleCopyText(billerCode, "Kode Perusahaan")}
+                              className="text-[11px] font-bold text-[#0F4C81] hover:underline cursor-pointer"
+                            >
+                              Salin
+                            </button>
+                          </div>
+                        </div>
+                        <div className="bg-white p-2.5 rounded-xl border border-slate-200">
+                          <span className="text-[10px] text-slate-400 block">Kode Bayar</span>
+                          <div className="flex items-center justify-between gap-2 mt-0.5">
+                            <span className="text-sm font-bold font-mono text-slate-900">{billKey || "-"}</span>
+                            <button
+                              type="button"
+                              onClick={() => handleCopyText(billKey, "Kode Bayar")}
+                              className="text-[11px] font-bold text-[#0F4C81] hover:underline cursor-pointer"
+                            >
+                              Salin
+                            </button>
+                          </div>
+                        </div>
+                      </div>
                     </div>
-                    <div className="flex items-center justify-between gap-3 bg-white p-2.5 rounded-xl border border-slate-200">
-                      <span className="text-base sm:text-lg font-bold font-mono text-slate-900 tracking-wider">
-                        {vaNumber}
-                      </span>
-                      <button
-                        type="button"
-                        onClick={handleCopyVa}
-                        className="px-3 py-1 rounded-lg bg-sky-50 hover:bg-sky-100 text-[#0F4C81] font-bold text-xs transition flex items-center gap-1.5 cursor-pointer shrink-0"
-                      >
-                        <Copy size={13} weight="bold" />
-                        <span>{isCopied ? "Tersalin!" : "Salin"}</span>
-                      </button>
+                  ) : (
+                    <div className="p-3 rounded-xl bg-slate-50/70 border border-slate-200 space-y-1.5">
+                      <div className="flex items-center justify-between text-xs text-slate-500">
+                        <span>Nomor Virtual Account ({selectedBank}):</span>
+                        <span className="text-[10px] font-bold text-sky-700 bg-sky-50 px-2 py-0.5 rounded border border-sky-200">
+                          {financePayment?.is_real_payment ? "Sandbox Aktif" : "Simulasi"}
+                        </span>
+                      </div>
+                      <div className="flex items-center justify-between gap-3 bg-white p-2.5 rounded-xl border border-slate-200">
+                        <span className="text-base sm:text-lg font-bold font-mono text-slate-900 tracking-wider">
+                          {vaNumber || "Memuat nomor VA..."}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => handleCopyText(vaNumber.replace(/\s+/g, ""), "Nomor Virtual Account")}
+                          className="px-3 py-1 rounded-lg bg-sky-50 hover:bg-sky-100 text-[#0F4C81] font-bold text-xs transition flex items-center gap-1.5 cursor-pointer shrink-0"
+                        >
+                          <Copy size={13} weight="bold" />
+                          <span>{isCopied ? "Tersalin!" : "Salin"}</span>
+                        </button>
+                      </div>
                     </div>
-                  </div>
+                  )}
                 </div>
               )}
             </div>
@@ -774,12 +900,12 @@ function ProductPaymentContent() {
               <div className="flex flex-col sm:flex-row items-center gap-2">
                 <button
                   type="button"
-                  onClick={() => fetchPaymentData(true)}
+                  onClick={handleManualCheckStatus}
                   disabled={isRefreshing}
                   className="w-full sm:flex-1 py-2.5 px-4 rounded-xl bg-[#0F4C81] text-white text-xs font-bold hover:bg-[#0c3c66] transition shadow-sm flex items-center justify-center gap-2 cursor-pointer"
                 >
                   <ArrowsClockwise size={15} weight="bold" className={isRefreshing ? "animate-spin" : ""} />
-                  <span>{isRefreshing ? "Memeriksa Status..." : "Cek / Refresh Status Pembayaran"}</span>
+                  <span>{isRefreshing ? "Memeriksa Status..." : "Cek Status Pembayaran"}</span>
                 </button>
 
                 <button

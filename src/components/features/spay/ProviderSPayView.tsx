@@ -226,7 +226,7 @@ export function ProviderSPayView() {
       const res = await financeServiceApi.banking.requestWithdrawal({
         quote_id: quote.quote_id,
         bank_destination_id: selectedBankId,
-        step_up_reference: "PROVIDER_VERIFIED",
+        step_up_reference: "DEMO_STEP_UP_VERIFIED",
         bank_details_confirmed: true,
       });
       if (res && res.data) {

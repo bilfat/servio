@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useEffect, useCallback, Suspense } from "react";
+import React, { useState, useEffect, useCallback, useMemo, Suspense } from "react";
 import Link from "next/link";
 import { useSearchParams, useRouter } from "next/navigation";
 import { motion, AnimatePresence } from "framer-motion";
@@ -8,6 +8,7 @@ import {
   ShieldCheck,
   Package,
   ArrowsClockwise,
+  ArrowSquareOut,
   Clock,
   WarningCircle,
   CheckCircle,
@@ -32,17 +33,31 @@ import { useAfterSales } from "@/features/afterSales/useAfterSales";
 import { useActiveRole } from "@/context/RoleContext";
 import { WarrantyPresetManager } from "@/components/features/afterSales/WarrantyPresetManager";
 import { AfterSalesCase, AfterSalesSolutionType } from "@/types/afterSales";
-import { afterSalesApi, ReviewEntryDto, BusinessReviewSummary } from "@/lib/afterSalesApi";
+import { afterSalesApi, ReviewEntryDto, BusinessReviewSummary, OrderWarrantyEntitlement } from "@/lib/afterSalesApi";
 import { DataTable, DataTableColumn } from "@/components/ui/DataTable";
 
-type MerchantTab = "summary" | "settings" | "refunds" | "returns" | "reviews";
+type MerchantTab = "summary" | "warranties" | "settings" | "refunds" | "returns" | "reviews";
+type WarrantyStateFilter = "all" | "active" | "claimed" | "expired";
+
+function formatShortDateId(iso?: string | null): string {
+  if (!iso) return "-";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return "-";
+  return d.toLocaleDateString("id-ID", {
+    day: "2-digit",
+    month: "short",
+    year: "numeric",
+  });
+}
 
 function MerchantAfterSalesContent() {
   const router = useRouter();
   const searchParams = useSearchParams();
   const rawTab = searchParams.get("tab") as string | null;
+  const rawSearch = searchParams.get("search") || searchParams.get("order") || "";
 
   const resolveTab = (t: string | null): MerchantTab => {
+    if (t === "warranties" || t === "orders") return "warranties";
     if (t === "settings") return "settings";
     if (t === "refund" || t === "refunds") return "refunds";
     if (t === "returns" || t === "claims") return "returns";
@@ -109,10 +124,37 @@ function MerchantAfterSalesContent() {
   ).length;
 
   // Search and filter
-  const [searchQuery, setSearchQuery] = useState("");
+  const [searchQuery, setSearchQuery] = useState(rawSearch);
   const [returnStatusFilter, setReturnStatusFilter] = useState("ALL");
   const [refundStatusFilter, setRefundStatusFilter] = useState("ALL");
+  const [warrantyStateFilter, setWarrantyStateFilter] = useState<WarrantyStateFilter>("all");
+  const [orderWarranties, setOrderWarranties] = useState<OrderWarrantyEntitlement[]>([]);
+  const [isLoadingWarranties, setIsLoadingWarranties] = useState(false);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (rawSearch) {
+      setSearchQuery(rawSearch);
+    }
+  }, [rawSearch]);
+
+  const loadOrderWarranties = useCallback(async () => {
+    setIsLoadingWarranties(true);
+    try {
+      const res = await afterSalesApi.business.getWarranties({ per_page: 200 });
+      if (res.success && Array.isArray(res.data)) {
+        setOrderWarranties(res.data);
+      }
+    } catch {
+      // Resilient fallback
+    } finally {
+      setIsLoadingWarranties(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    loadOrderWarranties();
+  }, [loadOrderWarranties]);
 
   // Reviews State (M08)
   const [reviews, setReviews] = useState<ReviewEntryDto[]>([]);
@@ -394,6 +436,63 @@ function MerchantAfterSalesContent() {
 
   const filteredRefunds = filterCaseList(merchantRefunds, refundStatusFilter);
   const filteredReturns = filterCaseList(merchantReturns, returnStatusFilter);
+
+  const findCaseForEntitlement = useCallback(
+    (w: OrderWarrantyEntitlement): AfterSalesCase | undefined => {
+      const targetOrderNo = (w.order_number || "").trim().toUpperCase();
+      const targetOrderId = (w.order_id || w.source_order_id || "").trim();
+      return merchantAllCases.find(
+        (c) =>
+          (targetOrderId && c.sourceOrderId === targetOrderId) ||
+          (targetOrderNo && c.sourceOrderNumber.trim().toUpperCase() === targetOrderNo)
+      );
+    },
+    [merchantAllCases]
+  );
+
+  const warrantyCounts = useMemo(() => {
+    let active = 0;
+    let claimed = 0;
+    let expired = 0;
+    orderWarranties.forEach((w) => {
+      const linked = findCaseForEntitlement(w);
+      const hasClaim = Boolean(w.has_active_case || w.latest_case || (w.claimed_quantity ?? 0) > 0 || linked);
+      const isAct = Boolean(w.is_active ?? w.status === "ACTIVE");
+      if (hasClaim) claimed += 1;
+      if (isAct) active += 1;
+      else if (!hasClaim) expired += 1;
+    });
+    return {
+      all: orderWarranties.length,
+      active,
+      claimed,
+      expired,
+    };
+  }, [orderWarranties, findCaseForEntitlement]);
+
+  const filteredWarranties = useMemo(() => {
+    const q = searchQuery.toLowerCase().trim();
+    return orderWarranties.filter((w) => {
+      const linked = findCaseForEntitlement(w);
+      const hasClaim = Boolean(w.has_active_case || w.latest_case || (w.claimed_quantity ?? 0) > 0 || linked);
+      const isAct = Boolean(w.is_active ?? w.status === "ACTIVE");
+
+      if (warrantyStateFilter === "active" && !isAct) return false;
+      if (warrantyStateFilter === "claimed" && !hasClaim) return false;
+      if (warrantyStateFilter === "expired" && (isAct || hasClaim)) return false;
+
+      if (!q) return true;
+      return (
+        (w.order_number || "").toLowerCase().includes(q) ||
+        (w.order_id || "").toLowerCase().includes(q) ||
+        (w.item_title || "").toLowerCase().includes(q) ||
+        (w.snapshot_name || "").toLowerCase().includes(q) ||
+        (w.customer_name || "").toLowerCase().includes(q) ||
+        (w.latest_case?.case_number || "").toLowerCase().includes(q) ||
+        (linked?.caseNumber || "").toLowerCase().includes(q)
+      );
+    });
+  }, [orderWarranties, warrantyStateFilter, searchQuery, findCaseForEntitlement]);
 
   const overdueCasesCount = [...merchantRefunds, ...merchantReturns].filter((c) => c.isNoResponse).length;
   const inResolutionCount = [...merchantRefunds, ...merchantReturns].filter(
@@ -973,6 +1072,24 @@ function MerchantAfterSalesContent() {
 
           <button
             type="button"
+            onClick={() => switchTab("warranties")}
+            className={`pb-2.5 px-3.5 text-xs font-bold transition flex items-center gap-1.5 border-b-2 cursor-pointer shrink-0 ${
+              activeTab === "warranties"
+                ? "border-emerald-600 text-emerald-700 font-extrabold bg-emerald-50/40 rounded-t-lg"
+                : "border-transparent text-slate-500 hover:text-slate-800 hover:bg-slate-50 rounded-t-lg"
+            }`}
+          >
+            <Package size={15} weight={activeTab === "warranties" ? "fill" : "bold"} />
+            <span>Daftar Garansi Pesanan</span>
+            {orderWarranties.length > 0 && (
+              <span className="ml-1 px-1.5 py-0.2 rounded-full text-[10px] bg-emerald-100 text-emerald-700 font-bold">
+                {orderWarranties.length}
+              </span>
+            )}
+          </button>
+
+          <button
+            type="button"
             onClick={() => switchTab("settings")}
             className={`pb-2.5 px-3.5 text-xs font-bold transition flex items-center gap-1.5 border-b-2 cursor-pointer shrink-0 ${
               activeTab === "settings"
@@ -1045,7 +1162,7 @@ function MerchantAfterSalesContent() {
         {/* TAB 0: RINGKASAN */}
         {activeTab === "summary" && (
           <div className="space-y-4">
-            <div className="grid grid-cols-2 lg:grid-cols-6 gap-3">
+            <div className="grid grid-cols-2 md:grid-cols-4 xl:grid-cols-7 gap-3">
               <button
                 type="button"
                 onClick={() => switchTab("returns")}
@@ -1092,6 +1209,18 @@ function MerchantAfterSalesContent() {
                 </span>
                 <p className="text-2xl font-extrabold text-indigo-600 mt-1">{inResolutionCount}</p>
                 <span className="text-[11px] text-slate-500">Status IN_RESOLUTION</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => switchTab("warranties")}
+                className="p-4 bg-white rounded-2xl border border-emerald-200/80 text-left hover:border-emerald-400 transition cursor-pointer shadow-xs"
+              >
+                <span className="text-[10px] font-bold uppercase tracking-wider text-emerald-700 block">
+                  Garansi Pesanan Aktif
+                </span>
+                <p className="text-2xl font-extrabold text-emerald-600 mt-1">{warrantyCounts.active}</p>
+                <span className="text-[11px] text-slate-500">Total {warrantyCounts.all} pesanan bergaransi</span>
               </button>
 
               <button
@@ -1190,7 +1319,235 @@ function MerchantAfterSalesContent() {
           </div>
         )}
 
-        {/* TAB 1: PENGATURAN GARANSI TOKO (M01-M02) */}
+        {/* TAB 1: DAFTAR GARANSI PESANAN (TERHUBUNG DARI PESANAN SELESAI) */}
+        {activeTab === "warranties" && (
+          <div className="space-y-4">
+            <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 bg-white p-4 rounded-3xl border border-slate-200">
+              <div>
+                <h2 className="text-sm font-bold text-slate-900 flex items-center gap-2">
+                  <ShieldCheck size={18} className="text-emerald-600" />
+                  <span>Daftar Garansi Pesanan Toko</span>
+                </h2>
+                <p className="text-[11px] text-slate-500 mt-0.5">
+                  Garansi otomatis tercatat saat pesanan selesai untuk produk bergaransi. Apabila pembeli mengajukan klaim atau retur, status kasus akan langsung tertaut ke baris pesanan.
+                </p>
+              </div>
+
+              <div className="flex items-center gap-2">
+                <div className="relative">
+                  <MagnifyingGlass size={15} className="absolute left-3 top-2.5 text-slate-400" />
+                  <input
+                    type="text"
+                    placeholder="Cari order / produk / pembeli..."
+                    value={searchQuery}
+                    onChange={(e) => setSearchQuery(e.target.value)}
+                    className="w-full sm:w-64 pl-8 pr-3 py-1.5 text-xs rounded-xl border border-slate-200"
+                  />
+                </div>
+                {searchQuery && (
+                  <button
+                    type="button"
+                    onClick={() => setSearchQuery("")}
+                    className="px-2.5 py-1.5 rounded-xl border border-slate-200 text-xs font-bold text-slate-600 hover:bg-slate-50 cursor-pointer"
+                  >
+                    Reset
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={loadOrderWarranties}
+                  disabled={isLoadingWarranties}
+                  className="px-3 py-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-bold text-slate-700 inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+                >
+                  <ArrowsClockwise size={14} className={isLoadingWarranties ? "animate-spin text-emerald-600" : "text-emerald-600"} />
+                  <span>Muat Ulang</span>
+                </button>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-2 overflow-x-auto pb-1">
+              {[
+                { id: "all" as const, label: "Semua Pesanan Bergaransi", count: warrantyCounts.all },
+                { id: "active" as const, label: "Garansi Aktif", count: warrantyCounts.active },
+                { id: "claimed" as const, label: "Ada Pengajuan Klaim", count: warrantyCounts.claimed },
+                { id: "expired" as const, label: "Garansi Berakhir", count: warrantyCounts.expired },
+              ].map((st) => (
+                <button
+                  key={st.id}
+                  type="button"
+                  onClick={() => setWarrantyStateFilter(st.id)}
+                  className={`px-3.5 py-1.5 rounded-xl text-xs font-bold transition flex items-center gap-1.5 cursor-pointer whitespace-nowrap ${
+                    warrantyStateFilter === st.id
+                      ? st.id === "claimed"
+                        ? "bg-amber-600 text-white shadow-xs"
+                        : "bg-emerald-700 text-white shadow-xs"
+                      : "bg-white border border-slate-200 text-slate-600 hover:bg-slate-50"
+                  }`}
+                >
+                  <span>{st.label}</span>
+                  <span
+                    className={`px-1.5 py-0.2 rounded-full text-[10px] ${
+                      warrantyStateFilter === st.id
+                        ? "bg-black/20 text-white"
+                        : "bg-slate-100 text-slate-600"
+                    }`}
+                  >
+                    {st.count}
+                  </span>
+                </button>
+              ))}
+            </div>
+
+            <DataTable<OrderWarrantyEntitlement>
+              data={filteredWarranties}
+              rowKey={(w) => w.id}
+              isLoading={isLoadingWarranties}
+              emptyTitle="Belum Ada Garansi Pesanan Tercatat"
+              emptyDescription="Garansi pesanan akan muncul secara otomatis setelah pesanan produk dengan template garansi selesai diterima pembeli."
+              rowClassName={(w) => {
+                const linked = findCaseForEntitlement(w);
+                if (w.has_active_case || (linked && !["COMPLETED", "REJECTED", "CANCELLED"].includes(linked.mainStatus))) {
+                  return "bg-amber-50/55";
+                }
+                if (w.is_active ?? w.status === "ACTIVE") {
+                  return "bg-emerald-50/25";
+                }
+                return "";
+              }}
+              columns={[
+                {
+                  key: "order",
+                  header: "Pesanan & Pembeli",
+                  render: (w) => {
+                    const orderRef = w.order_number || w.order_id || w.source_order_id;
+                    return (
+                      <div className="min-w-[155px]">
+                        <Link
+                          href={`/merchant/orders?tab=SELESAI&search=${encodeURIComponent(orderRef)}`}
+                          className="font-mono font-bold text-xs text-[#0F4C81] hover:underline inline-flex items-center gap-1"
+                        >
+                          <span>#{orderRef}</span>
+                          <ArrowSquareOut size={11} weight="bold" />
+                        </Link>
+                        <p className="text-[11px] text-slate-600 mt-0.5">
+                          {w.customer_name || "Pembeli Servio"}
+                        </p>
+                      </div>
+                    );
+                  },
+                },
+                {
+                  key: "product_warranty",
+                  header: "Produk & Jenis Garansi",
+                  render: (w) => (
+                    <div className="min-w-[200px] max-w-[280px]">
+                      <p className="font-bold text-xs text-slate-900 line-clamp-1">
+                        {w.item_title || "Produk Toko"}
+                      </p>
+                      <p className="text-[11px] text-slate-600 mt-0.5">
+                        {w.snapshot_name || "Garansi Toko"} ·{" "}
+                        <span className="font-semibold">{w.snapshot_duration_days || 0} Hari</span>
+                      </p>
+                    </div>
+                  ),
+                },
+                {
+                  key: "validity",
+                  header: "Masa Berlaku Garansi",
+                  render: (w) => {
+                    const isAct = w.is_active ?? w.status === "ACTIVE";
+                    return (
+                      <div className="min-w-[165px] text-[11px]">
+                        <p className="text-slate-700 font-medium">
+                          {formatShortDateId(w.starts_at)} s.d. {formatShortDateId(w.expires_at)}
+                        </p>
+                        <p className={`font-bold mt-0.5 ${isAct ? "text-emerald-700" : "text-slate-500"}`}>
+                          {isAct ? `Sisa ${w.remaining_days ?? 0} Hari` : "Masa Garansi Habis"}
+                        </p>
+                      </div>
+                    );
+                  },
+                },
+                {
+                  key: "status",
+                  header: "Status & Pengajuan",
+                  align: "center",
+                  render: (w) => {
+                    const linked = findCaseForEntitlement(w);
+                    const caseNo = linked?.caseNumber || w.latest_case?.case_number;
+                    const caseStatus = linked?.mainStatus || w.latest_case?.main_status;
+                    const isClosedCase = caseStatus ? ["COMPLETED", "REJECTED", "CANCELLED"].includes(caseStatus) : false;
+                    const isAct = w.is_active ?? w.status === "ACTIVE";
+
+                    if (caseNo) {
+                      return (
+                        <span
+                          className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-[10px] font-bold border whitespace-nowrap ${
+                            isClosedCase
+                              ? "bg-slate-100 text-slate-700 border-slate-300"
+                              : "bg-amber-100 text-amber-900 border-amber-300"
+                          }`}
+                        >
+                          {isClosedCase ? `Klaim Selesai · #${caseNo}` : `Ada Pengajuan · #${caseNo}`}
+                        </span>
+                      );
+                    }
+
+                    return (
+                      <span
+                        className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-[10px] font-bold border whitespace-nowrap ${
+                          isAct
+                            ? "bg-emerald-50 text-emerald-800 border-emerald-200"
+                            : "bg-slate-100 text-slate-600 border-slate-200"
+                        }`}
+                      >
+                        {isAct ? "Garansi Aktif" : "Berakhir"}
+                      </span>
+                    );
+                  },
+                },
+                {
+                  key: "actions",
+                  header: "Aksi",
+                  align: "right",
+                  render: (w) => {
+                    const orderRef = w.order_number || w.order_id || w.source_order_id;
+                    const linked = findCaseForEntitlement(w);
+                    const hasClaim = Boolean(linked || w.has_active_case || w.latest_case);
+                    const targetTab: MerchantTab =
+                      linked && isCaseRefund(linked) ? "refunds" : "returns";
+
+                    return (
+                      <div className="inline-flex items-center justify-end gap-1.5 whitespace-nowrap">
+                        <Link
+                          href={`/merchant/orders?tab=SELESAI&search=${encodeURIComponent(orderRef)}`}
+                          className="h-7 px-2.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-[11px] font-bold inline-flex items-center gap-1"
+                        >
+                          <span>Lihat Pesanan</span>
+                          <ArrowSquareOut size={11} weight="bold" />
+                        </Link>
+                        {hasClaim && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setSearchQuery(orderRef);
+                              switchTab(targetTab);
+                            }}
+                            className="h-7 px-2.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-[11px] font-bold cursor-pointer"
+                          >
+                            Proses Klaim
+                          </button>
+                        )}
+                      </div>
+                    );
+                  },
+                },
+              ] as DataTableColumn<OrderWarrantyEntitlement>[]}
+            />
+          </div>
+        )}
+
+        {/* TAB 2: PENGATURAN GARANSI TOKO (M01-M02) */}
         {activeTab === "settings" && (
           <WarrantyPresetManager
             organizationId={activeOrgId}
@@ -1273,7 +1630,18 @@ function MerchantAfterSalesContent() {
                   render: (c) => (
                     <div>
                       <p className="font-mono font-bold text-xs text-slate-900">#{c.caseNumber}</p>
-                      <p className="font-mono text-[10px] text-slate-500">Order #{c.sourceOrderNumber || "-"}</p>
+                      {c.sourceOrderNumber ? (
+                        <Link
+                          href={`/merchant/orders?tab=SELESAI&search=${encodeURIComponent(c.sourceOrderNumber)}`}
+                          onClick={(e) => e.stopPropagation()}
+                          className="font-mono text-[10px] text-[#0F4C81] hover:underline inline-flex items-center gap-1"
+                        >
+                          <span>Order #{c.sourceOrderNumber}</span>
+                          <ArrowSquareOut size={10} weight="bold" />
+                        </Link>
+                      ) : (
+                        <p className="font-mono text-[10px] text-slate-500">Order #-</p>
+                      )}
                     </div>
                   ),
                 },
@@ -1353,6 +1721,16 @@ function MerchantAfterSalesContent() {
                         >
                           Selesaikan
                         </button>
+                      )}
+                      {c.sourceOrderNumber && (
+                        <Link
+                          href={`/merchant/orders?tab=SELESAI&search=${encodeURIComponent(c.sourceOrderNumber)}`}
+                          className="h-7 px-2 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-[#0F4C81] text-[11px] font-bold inline-flex items-center gap-1"
+                          title="Buka pesanan asal di Pesanan Toko"
+                        >
+                          <span>Pesanan</span>
+                          <ArrowSquareOut size={11} weight="bold" />
+                        </Link>
                       )}
                       <button
                         type="button"
@@ -1444,7 +1822,18 @@ function MerchantAfterSalesContent() {
                   render: (c) => (
                     <div>
                       <p className="font-mono font-bold text-xs text-slate-900">#{c.caseNumber}</p>
-                      <p className="font-mono text-[10px] text-slate-500">Order #{c.sourceOrderNumber || "-"}</p>
+                      {c.sourceOrderNumber ? (
+                        <Link
+                          href={`/merchant/orders?tab=SELESAI&search=${encodeURIComponent(c.sourceOrderNumber)}`}
+                          onClick={(e) => e.stopPropagation()}
+                          className="font-mono text-[10px] text-[#0F4C81] hover:underline inline-flex items-center gap-1"
+                        >
+                          <span>Order #{c.sourceOrderNumber}</span>
+                          <ArrowSquareOut size={10} weight="bold" />
+                        </Link>
+                      ) : (
+                        <p className="font-mono text-[10px] text-slate-500">Order #-</p>
+                      )}
                     </div>
                   ),
                 },
@@ -1586,6 +1975,16 @@ function MerchantAfterSalesContent() {
                         >
                           Selesai
                         </button>
+                      )}
+                      {c.sourceOrderNumber && (
+                        <Link
+                          href={`/merchant/orders?tab=SELESAI&search=${encodeURIComponent(c.sourceOrderNumber)}`}
+                          className="h-7 px-2 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-[#0F4C81] text-[11px] font-bold inline-flex items-center gap-1"
+                          title="Buka pesanan asal di Pesanan Toko"
+                        >
+                          <span>Pesanan</span>
+                          <ArrowSquareOut size={11} weight="bold" />
+                        </Link>
                       )}
                       <button
                         type="button"

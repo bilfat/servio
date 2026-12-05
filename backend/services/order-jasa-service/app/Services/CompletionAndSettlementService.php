@@ -26,7 +26,7 @@ class CompletionAndSettlementService
 
     public function completeOrder(AuthenticatedActor $actor, string $orderId, bool $isAutoCompleted = false): ServiceOrder
     {
-        return DB::transaction(function () use ($actor, $orderId, $isAutoCompleted) {
+        $completedOrder = DB::transaction(function () use ($actor, $orderId, $isAutoCompleted) {
             /** @var ServiceOrder|null $order */
             $order = ServiceOrder::where('id', $orderId)->lockForUpdate()->first();
 
@@ -203,6 +203,15 @@ class CompletionAndSettlementService
 
             return $order;
         });
+
+        // 6. Immediately notify Finance Service 06 so 120-hour escrow timer starts reliably
+        try {
+            app(OrderJasaOutboxDispatcherService::class)->dispatchPendingEvents(10);
+        } catch (\Throwable $e) {
+            \Illuminate\Support\Facades\Log::warning('CompletionAndSettlementService: outbox immediate dispatch deferred: ' . $e->getMessage());
+        }
+
+        return $completedOrder;
     }
 
     private function notifyAfterSalesWarranty(ServiceOrder $order): void

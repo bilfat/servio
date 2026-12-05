@@ -358,6 +358,7 @@ export function useOrderJasa() {
 
   const acceptOrder = useCallback(
     async (orderId: string) => {
+      await httpOrderJasaRepository.acceptOrder(orderId);
       setOrders((prev) => {
         const next = prev.map((o) =>
           o.id === orderId || o.orderNumber === orderId
@@ -368,7 +369,6 @@ export function useOrderJasa() {
         return next;
       });
       notifyOrderJasaUpdated(orderId);
-      await httpOrderJasaRepository.acceptOrder(orderId);
       void syncBackendOrders(true);
       return true;
     },
@@ -377,6 +377,7 @@ export function useOrderJasa() {
 
   const rejectOrder = useCallback(
     async (orderId: string, reason: string) => {
+      await httpOrderJasaRepository.rejectOrder(orderId, reason);
       setOrders((prev) => {
         const next = prev.map((o) =>
           o.id === orderId || o.orderNumber === orderId
@@ -392,7 +393,6 @@ export function useOrderJasa() {
         return next;
       });
       notifyOrderJasaUpdated(orderId);
-      await httpOrderJasaRepository.rejectOrder(orderId, reason);
       void syncBackendOrders(true);
       return true;
     },

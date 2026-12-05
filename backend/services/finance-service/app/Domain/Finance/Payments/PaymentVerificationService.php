@@ -1,7 +1,10 @@
 <?php
 
+declare(strict_types=1);
+
 namespace App\Domain\Finance\Payments;
 
+use App\Domain\Finance\Integration\OutboxDispatcherService;
 use App\Models\FinanceAuditLog;
 use App\Models\HeldOrderFund;
 use App\Models\LedgerJournal;
@@ -10,20 +13,11 @@ use App\Models\OutboxEvent;
 use App\Models\PaymentEvent;
 use App\Models\PaymentIntent;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
 use Symfony\Component\HttpKernel\Exception\HttpException;
 
 class PaymentVerificationService
 {
-    /**
-     * Simulates and verifies payment provider outcome for a mock payment intent.
-     *
-     * @param string $paymentId
-     * @param string $outcome 'SUCCESS' or 'FAILED'
-     * @param string $providerEventId
-     * @param int|null $reportedAmountIdr
-     * @param string|null $actorUserId
-     * @return PaymentIntent
-     */
     public function simulatePaymentOutcome(
         string $paymentId,
         string $outcome,
@@ -31,26 +25,77 @@ class PaymentVerificationService
         ?int $reportedAmountIdr = null,
         ?string $actorUserId = null
     ): PaymentIntent {
-        $outcome = strtoupper($outcome);
-        if ($outcome === 'PAID') {
-            $outcome = 'SUCCESS';
-        }
-        if (!in_array($outcome, ['SUCCESS', 'FAILED'], true)) {
-            throw new HttpException(422, 'Outcome simulator hanya boleh SUCCESS, PAID, atau FAILED.');
+        $normalizedOutcome = strtoupper(trim($outcome));
+        if (!in_array($normalizedOutcome, ['SUCCESS', 'PAID', 'FAILED'], true)) {
+            throw new HttpException(422, 'Outcome simulasi tidak valid. Harus SUCCESS atau FAILED.');
         }
 
-        if (empty($providerEventId) || trim($providerEventId) === '') {
-            throw new HttpException(422, 'Provider event ID tidak boleh kosong.');
+        return $this->processOutcome(
+            paymentIdentifier: $paymentId,
+            outcome: $normalizedOutcome,
+            providerEventId: $providerEventId,
+            reportedAmountIdr: $reportedAmountIdr,
+            providerName: 'MOCK',
+            rawPayload: null,
+            actorUserId: $actorUserId,
+            isSimulation: true
+        );
+    }
+
+    public function verifyFromGateway(
+        PaymentIntent $intent,
+        string $outcome,
+        string $providerEventId,
+        ?int $reportedAmountIdr = null,
+        ?array $rawPayload = null,
+        ?string $actorUserId = null
+    ): PaymentIntent {
+        $normalizedOutcome = strtoupper(trim($outcome));
+        if (!in_array($normalizedOutcome, ['PAID', 'SUCCESS', 'FAILED', 'EXPIRED'], true)) {
+            return $intent->load('checkout.paymentAllocations');
         }
 
-        // Entire verification runs inside DB transaction with row-level locking (up to 3 retries for transient deadlocks)
+        return $this->processOutcome(
+            paymentIdentifier: $intent->id,
+            outcome: $normalizedOutcome,
+            providerEventId: $providerEventId,
+            reportedAmountIdr: $reportedAmountIdr,
+            providerName: $intent->provider ?: 'MIDTRANS',
+            rawPayload: $rawPayload,
+            actorUserId: $actorUserId,
+            isSimulation: false
+        );
+    }
+
+    private function processOutcome(
+        string $paymentIdentifier,
+        string $outcome,
+        string $providerEventId,
+        ?int $reportedAmountIdr,
+        string $providerName,
+        ?array $rawPayload,
+        ?string $actorUserId,
+        bool $isSimulation
+    ): PaymentIntent {
         $isExpired = false;
         $expiredMessage = null;
+        $justTransitionedToPaid = false;
 
-        $intent = DB::transaction(function () use ($paymentId, $outcome, $providerEventId, $reportedAmountIdr, $actorUserId, &$isExpired, &$expiredMessage) {
-            // 1. Acquire row-level lock on Payment Intent FIRST (lookup by ULID, provider_reference, checkout_id, or checkout_group_id)
+        $intent = DB::transaction(function () use (
+            $paymentIdentifier,
+            $outcome,
+            $providerEventId,
+            $reportedAmountIdr,
+            $providerName,
+            $rawPayload,
+            $actorUserId,
+            $isSimulation,
+            &$isExpired,
+            &$expiredMessage,
+            &$justTransitionedToPaid
+        ) {
             /** @var PaymentIntent|null $intent */
-            $cleanId = ltrim($paymentId, '#');
+            $cleanId = ltrim($paymentIdentifier, '#');
             $cleanNoDiag = preg_replace('/^INV-(DIAG|EXEC)-/', '', $cleanId);
 
             $orderJasaId = null;
@@ -58,18 +103,18 @@ class PaymentVerificationService
                 $orderJasaId = DB::table('servio_order_jasa_db.service_orders')
                     ->where('order_no', $cleanNoDiag)
                     ->orWhere('order_no', $cleanId)
-                    ->orWhere('order_no', $paymentId)
+                    ->orWhere('order_no', $paymentIdentifier)
                     ->value('id');
-            } catch (\Throwable $e) {}
+            } catch (\Throwable) {}
 
-            $intent = PaymentIntent::where('id', $paymentId)
+            $intent = PaymentIntent::where('id', $paymentIdentifier)
                 ->orWhere('id', $cleanId)
-                ->orWhere('provider_reference', $paymentId)
+                ->orWhere('provider_reference', $paymentIdentifier)
                 ->orWhere('provider_reference', $cleanId)
-                ->orWhere('finance_checkout_id', $paymentId)
+                ->orWhere('finance_checkout_id', $paymentIdentifier)
                 ->orWhere('finance_checkout_id', $cleanId)
-                ->orWhereHas('checkout', function ($q) use ($paymentId, $cleanId, $cleanNoDiag, $orderJasaId) {
-                    $q->where('checkout_group_id', $paymentId)
+                ->orWhereHas('checkout', function ($q) use ($paymentIdentifier, $cleanId, $cleanNoDiag, $orderJasaId) {
+                    $q->where('checkout_group_id', $paymentIdentifier)
                       ->orWhere('checkout_group_id', $cleanId)
                       ->orWhere('checkout_group_id', 'like', "%{$cleanId}%")
                       ->orWhere('checkout_group_id', 'like', "%{$cleanNoDiag}%");
@@ -77,8 +122,8 @@ class PaymentVerificationService
                         $q->orWhere('checkout_group_id', 'like', "%{$orderJasaId}%");
                     }
                 })
-                ->orWhereHas('checkout.paymentAllocations', function ($q) use ($paymentId, $cleanId, $cleanNoDiag, $orderJasaId) {
-                    $q->where('merchant_order_id', $paymentId)
+                ->orWhereHas('checkout.paymentAllocations', function ($q) use ($paymentIdentifier, $cleanId, $cleanNoDiag, $orderJasaId) {
+                    $q->where('merchant_order_id', $paymentIdentifier)
                       ->orWhere('merchant_order_id', $cleanId)
                       ->orWhere('merchant_order_id', 'like', "%{$cleanId}%")
                       ->orWhere('merchant_order_id', 'like', "%{$cleanNoDiag}%");
@@ -88,12 +133,16 @@ class PaymentVerificationService
                 })
                 ->lockForUpdate()
                 ->first();
+
             if (!$intent) {
                 throw new HttpException(404, 'Tagihan pembayaran tidak ditemukan.');
             }
 
-            // 2. Re-read provider event under lock (idempotent callback deduplication)
-            $existingEvent = PaymentEvent::where('provider', 'MOCK')
+            $effectiveProvider = $intent->provider ?: $providerName;
+            $isSuccess = in_array($outcome, ['SUCCESS', 'PAID'], true);
+
+            // Deduplicate identical provider event under lock
+            $existingEvent = PaymentEvent::where('payment_intent_id', $intent->id)
                 ->where('provider_event_id', $providerEventId)
                 ->first();
 
@@ -101,11 +150,14 @@ class PaymentVerificationService
                 return $intent->load('checkout.paymentAllocations');
             }
 
-            // 3. Status check under lock: already PAID (idempotent, no duplicate mutations)
-            // A payment that is already PAID cannot transition to EXPIRED or FAILED.
+            $baseAmountIdr = $intent->base_amount_idr > 0
+                ? (int) $intent->base_amount_idr
+                : max(0, (int) $intent->amount_idr - (int) ($intent->gateway_fee_idr ?? 0));
+            $gatewayFeeIdr = (int) ($intent->gateway_fee_idr ?? 0);
+
+            // Already PAID -> strictly idempotent, never downgrade
             if ($intent->status === 'PAID') {
-                if ($outcome === 'SUCCESS') {
-                    // Re-dispatch confirmation to ensure downstream services are in sync
+                if ($isSuccess) {
                     OutboxEvent::create([
                         'event_type' => 'finance.payment.confirmed.v1',
                         'aggregate_type' => 'PaymentIntent',
@@ -113,7 +165,9 @@ class PaymentVerificationService
                         'payload' => [
                             'checkout_group_id' => $intent->checkout?->checkout_group_id,
                             'payment_id' => $intent->id,
-                            'amount_idr' => $intent->amount_idr,
+                            'amount_idr' => $baseAmountIdr,
+                            'gross_paid_idr' => $intent->amount_idr,
+                            'gateway_fee_idr' => $gatewayFeeIdr,
                             'currency' => $intent->currency,
                             'paid_at' => ($intent->paid_at ?? now())->toIso8601String(),
                             'merchant_order_ids' => $intent->checkout?->paymentAllocations?->pluck('merchant_order_id')->filter()->values()->all() ?? [],
@@ -123,38 +177,22 @@ class PaymentVerificationService
                 return $intent->load('checkout.paymentAllocations');
             }
 
-            // 4. Strict transition check: FAILED, CANCELLED, or VOIDED cannot transition to PAID
             if ($intent->status === 'FAILED') {
-                if ($outcome === 'SUCCESS') {
+                if ($isSuccess) {
                     throw new HttpException(409, 'Pembayaran ditolak: tagihan telah berstatus FAILED dan tidak dapat diubah menjadi PAID.');
                 }
                 return $intent->load('checkout.paymentAllocations');
             }
 
-            $isSuccess = in_array(strtoupper((string) $outcome), ['SUCCESS', 'PAID'], true);
-
-            if ($intent->status === 'CANCELLED' || $intent->status === 'VOIDED') {
+            if (in_array($intent->status, ['CANCELLED', 'VOIDED'], true)) {
                 if ($isSuccess) {
                     throw new HttpException(409, 'Pembayaran ditolak: tagihan telah dibatalkan (VOIDED/CANCELLED) dan tidak dapat dibayar.');
                 }
                 return $intent->load('checkout.paymentAllocations');
             }
 
-            // 5. Expiration check under lock
-            if ($isSuccess && ($intent->status === 'EXPIRED' || ($intent->status === 'PENDING' && now()->gte($intent->expires_at)))) {
-                // In demo simulation mode with outcome SUCCESS/PAID, revive/extend expiration so operator demo succeeds seamlessly
-                $intent->update([
-                    'status' => 'PENDING',
-                    'is_active' => true,
-                    'expires_at' => now()->addHours(6),
-                ]);
-                $intent->checkout?->update(['status' => 'PENDING']);
-                $isExpired = false;
-            } elseif ($intent->status === 'EXPIRED') {
-                $isExpired = true;
-                $expiredMessage = 'Pembayaran ditolak: tagihan telah kedaluwarsa.';
-                return $intent->load('checkout.paymentAllocations');
-            } elseif ($intent->status === 'PENDING' && now()->gte($intent->expires_at)) {
+            // Explicit EXPIRED outcome from gateway OR local timestamp expiry
+            if ($outcome === 'EXPIRED' || $intent->status === 'EXPIRED' || ($intent->status === 'PENDING' && $intent->expires_at && now()->gte($intent->expires_at))) {
                 $intent->update(['status' => 'EXPIRED', 'is_active' => false]);
                 $intent->checkout?->update(['status' => 'EXPIRED']);
 
@@ -164,12 +202,12 @@ class PaymentVerificationService
                         'provider_event_id' => $providerEventId,
                     ],
                     [
-                        'provider' => 'MOCK',
+                        'provider' => $effectiveProvider,
                         'event_type' => 'PAYMENT_EXPIRED',
                         'reported_amount_idr' => $reportedAmountIdr,
                         'received_at' => now(),
                         'validation_result' => 'EXPIRED',
-                        'payload' => ['reason' => 'Event arrived at or after expiration timestamp'],
+                        'payload' => $rawPayload ?? ['reason' => 'Event arrived at or after expiration timestamp'],
                     ]
                 );
 
@@ -184,16 +222,18 @@ class PaymentVerificationService
                     ],
                 ]);
 
-                $isExpired = true;
-                $expiredMessage = 'Pembayaran ditolak: tagihan telah kedaluwarsa.';
+                if ($isSuccess || $isSimulation) {
+                    $isExpired = true;
+                    $expiredMessage = 'Pembayaran ditolak: tagihan telah kedaluwarsa.';
+                }
                 return $intent->load('checkout.paymentAllocations');
             }
 
-            // 6. Amount mismatch check under lock
-            if ($reportedAmountIdr !== null && (int) $reportedAmountIdr !== $intent->amount_idr) {
+            // Amount mismatch guard
+            if ($reportedAmountIdr !== null && (int) $reportedAmountIdr !== (int) $intent->amount_idr) {
                 PaymentEvent::create([
                     'payment_intent_id' => $intent->id,
-                    'provider' => 'MOCK',
+                    'provider' => $effectiveProvider,
                     'provider_event_id' => $providerEventId,
                     'event_type' => 'PAYMENT_INVALID_AMOUNT',
                     'reported_amount_idr' => $reportedAmountIdr,
@@ -205,7 +245,7 @@ class PaymentVerificationService
                 throw new HttpException(422, 'Jumlah pembayaran yang dilaporkan tidak sesuai dengan nilai tagihan.');
             }
 
-            // 7. Handle FAILED outcome
+            // FAILED outcome
             if ($outcome === 'FAILED') {
                 $intent->update([
                     'status' => 'FAILED',
@@ -213,17 +253,17 @@ class PaymentVerificationService
                     'last_provider_event_id' => $providerEventId,
                 ]);
 
-                $intent->checkout->update(['status' => 'FAILED']);
+                $intent->checkout?->update(['status' => 'FAILED']);
 
                 PaymentEvent::create([
                     'payment_intent_id' => $intent->id,
-                    'provider' => 'MOCK',
+                    'provider' => $effectiveProvider,
                     'provider_event_id' => $providerEventId,
                     'event_type' => 'PAYMENT_FAILED',
                     'reported_amount_idr' => $reportedAmountIdr ?? $intent->amount_idr,
                     'received_at' => now(),
                     'validation_result' => 'FAILED',
-                    'payload' => ['outcome' => 'FAILED'],
+                    'payload' => $rawPayload ?? ['outcome' => 'FAILED'],
                 ]);
 
                 OutboxEvent::create([
@@ -231,7 +271,7 @@ class PaymentVerificationService
                     'aggregate_type' => 'PaymentIntent',
                     'aggregate_id' => $intent->id,
                     'payload' => [
-                        'checkout_group_id' => $intent->checkout->checkout_group_id,
+                        'checkout_group_id' => $intent->checkout?->checkout_group_id,
                         'payment_id' => $intent->id,
                         'status' => 'FAILED',
                     ],
@@ -240,29 +280,36 @@ class PaymentVerificationService
                 return $intent->load('checkout.paymentAllocations');
             }
 
-            // 8. Handle SUCCESS outcome -> single atomic transition to PAID
+            // SUCCESS / PAID atomic settlement
+            $paidAt = now();
             $intent->update([
                 'status' => 'PAID',
-                'paid_at' => now(),
+                'paid_at' => $paidAt,
                 'is_active' => false,
                 'last_provider_event_id' => $providerEventId,
+                'gateway_raw_response' => $rawPayload ?? $intent->gateway_raw_response,
             ]);
 
-            $intent->checkout->update(['status' => 'PAID']);
+            $intent->checkout?->update(['status' => 'PAID']);
+            $justTransitionedToPaid = true;
 
             PaymentEvent::create([
                 'payment_intent_id' => $intent->id,
-                'provider' => 'MOCK',
+                'provider' => $effectiveProvider,
                 'provider_event_id' => $providerEventId,
                 'event_type' => 'PAYMENT_PAID',
                 'reported_amount_idr' => $reportedAmountIdr ?? $intent->amount_idr,
-                'provider_occurred_at' => now(),
-                'received_at' => now(),
+                'provider_occurred_at' => $paidAt,
+                'received_at' => $paidAt,
                 'validation_result' => 'VALID',
-                'payload' => ['outcome' => 'SUCCESS', 'amount_idr' => $intent->amount_idr],
+                'payload' => $rawPayload ?? [
+                    'outcome' => 'SUCCESS',
+                    'amount_idr' => $intent->amount_idr,
+                    'base_amount_idr' => $baseAmountIdr,
+                    'gateway_fee_idr' => $gatewayFeeIdr,
+                ],
             ]);
 
-            // Create Held Order Funds for each allocation and calculate platform subsidy if any
             $merchantOrderIds = [];
             $totalPlatformSubsidy = 0;
             $totalGrossHeld = 0;
@@ -275,8 +322,7 @@ class PaymentVerificationService
                 $discountBearer = $feeSnapshot['discount_bearer'] ?? 'MERCHANT';
                 $discountAmount = (int) ($alloc->discount_allocated_idr ?? 0);
 
-                // If platform subsidizes the discount, the gross held covers customer payment + platform subsidy
-                $grossHeldForOrder = $alloc->customer_total_idr;
+                $grossHeldForOrder = (int) $alloc->customer_total_idr;
                 if ($discountBearer === 'PLATFORM' && $discountAmount > 0) {
                     $grossHeldForOrder += $discountAmount;
                     $totalPlatformSubsidy += $discountAmount;
@@ -295,23 +341,25 @@ class PaymentVerificationService
             }
 
             // Balanced Double-Entry Ledger Journal:
-            // Debit: MOCK_PROVIDER_CLEARING = $intent->amount_idr (customer payment collected)
-            // Debit (if platform discount): PLATFORM_PROMO_EXPENSE = $totalPlatformSubsidy (platform promo funded)
-            // Credit: ORDER_FUNDS_HELD = $totalGrossHeld
-            // Invariant: Customer Amount + Platform Subsidy == Total Gross Held!
+            // Debit clearing = amount_idr (= base_amount_idr + gateway_fee_idr)
+            // Debit promo (if any) = totalPlatformSubsidy
+            // Credit ORDER_FUNDS_HELD = totalGrossHeld (= base_amount_idr + totalPlatformSubsidy)
+            // Credit GATEWAY_FEE_CLEARING (if Option B fee > 0) = gateway_fee_idr
+            $clearingAccount = $effectiveProvider === 'MOCK' ? 'MOCK_PROVIDER_CLEARING' : 'GATEWAY_PROVIDER_CLEARING';
+
             $journal = LedgerJournal::create([
                 'journal_type' => 'PAYMENT_SETTLEMENT',
                 'source_type' => 'PaymentIntent',
                 'source_id' => $intent->id,
                 'payment_intent_id' => $intent->id,
                 'currency' => $intent->currency,
-                'posted_at' => now(),
+                'posted_at' => $paidAt,
                 'description' => 'Pembayaran tagihan checkout ' . $intent->checkout->checkout_group_id . ' lunas',
             ]);
 
             LedgerLine::create([
                 'ledger_journal_id' => $journal->id,
-                'account_code' => 'MOCK_PROVIDER_CLEARING',
+                'account_code' => $clearingAccount,
                 'entry_side' => 'DEBIT',
                 'amount_idr' => $intent->amount_idr,
             ]);
@@ -332,7 +380,16 @@ class PaymentVerificationService
                 'amount_idr' => $totalGrossHeld,
             ]);
 
-            // Outbox event to 05A Order Service
+            if ($gatewayFeeIdr > 0) {
+                LedgerLine::create([
+                    'ledger_journal_id' => $journal->id,
+                    'account_code' => 'GATEWAY_FEE_CLEARING',
+                    'entry_side' => 'CREDIT',
+                    'amount_idr' => $gatewayFeeIdr,
+                ]);
+            }
+
+            // Outbox event to 05A / 05B carries base order payable amount + Option B fee metadata
             OutboxEvent::create([
                 'event_type' => 'finance.payment.confirmed.v1',
                 'aggregate_type' => 'PaymentIntent',
@@ -340,21 +397,29 @@ class PaymentVerificationService
                 'payload' => [
                     'checkout_group_id' => $intent->checkout->checkout_group_id,
                     'payment_id' => $intent->id,
-                    'amount_idr' => $intent->amount_idr,
+                    'amount_idr' => $baseAmountIdr,
+                    'gross_paid_idr' => $intent->amount_idr,
+                    'gateway_fee_idr' => $gatewayFeeIdr,
                     'currency' => $intent->currency,
-                    'paid_at' => $intent->paid_at->toIso8601String(),
+                    'paid_at' => $paidAt->toIso8601String(),
                     'merchant_order_ids' => $merchantOrderIds,
                 ],
             ]);
 
             FinanceAuditLog::create([
-                'actor_user_id' => $actorUserId,
+                'actor_user_id' => $actorUserId ?? ($isSimulation ? 'SYSTEM' : 'PAYMENT_GATEWAY'),
                 'actor_service' => 'finance-service',
-                'action' => 'PAYMENT_SIMULATED_PAID',
+                'action' => $isSimulation ? 'PAYMENT_SIMULATED_PAID' : 'PAYMENT_GATEWAY_SETTLED',
                 'subject_type' => 'PaymentIntent',
                 'subject_id' => $intent->id,
                 'result' => 'SUCCESS',
-                'after_state' => ['status' => 'PAID', 'amount_idr' => $intent->amount_idr],
+                'after_state' => [
+                    'status' => 'PAID',
+                    'amount_idr' => $intent->amount_idr,
+                    'base_amount_idr' => $baseAmountIdr,
+                    'gateway_fee_idr' => $gatewayFeeIdr,
+                    'provider' => $effectiveProvider,
+                ],
             ]);
 
             return $intent->load('checkout.paymentAllocations');
@@ -364,13 +429,22 @@ class PaymentVerificationService
             throw new HttpException(410, $expiredMessage ?? 'Pembayaran ditolak: tagihan telah kedaluwarsa.');
         }
 
-        // Post-commit: dispatch outbox event immediately to Order 05A
+        // Post-commit: immediately dispatch outbox event to 05A / 05B
         try {
-            app(\App\Domain\Finance\Integration\OutboxDispatcherService::class)->dispatchPendingEvents();
+            app(OutboxDispatcherService::class)->dispatchPendingEvents();
         } catch (\Throwable $e) {
-            \Illuminate\Support\Facades\Log::warning("PaymentVerificationService: Post-commit outbox dispatch deferred: " . $e->getMessage());
+            Log::warning('PaymentVerificationService: Post-commit outbox dispatch deferred: ' . $e->getMessage());
         }
 
-        return $intent;
+        // Post-commit: send payment receipt email via identity-service / Brevo if newly PAID
+        if ($justTransitionedToPaid) {
+            try {
+                app(PaymentReceiptDispatcher::class)->dispatchForIntent($intent);
+            } catch (\Throwable $e) {
+                Log::warning('PaymentVerificationService: Receipt email dispatch deferred: ' . $e->getMessage());
+            }
+        }
+
+        return $intent->fresh(['checkout.paymentAllocations']) ?? $intent;
     }
 }

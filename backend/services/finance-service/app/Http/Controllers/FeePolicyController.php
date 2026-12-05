@@ -205,42 +205,31 @@ class FeePolicyController extends Controller
 
     public function revenueOverview(Request $request): JsonResponse
     {
-        $servicePredicate = function ($q) {
-            $q->where('payment_allocations.merchant_order_id', 'like', 'SO-%')
-              ->orWhere('payment_allocations.merchant_order_id', 'like', 'SRV%')
-              ->orWhere('payment_allocations.merchant_order_id', 'like', 'ORD-JASA%')
-              ->orWhere('payment_allocations.merchant_order_id', 'like', 'SERVICE%')
-              ->orWhere('payment_allocations.merchant_order_id', 'like', '%-diagnosis%')
-              ->orWhere('payment_allocations.merchant_order_id', 'like', '%-service_execution%');
-        };
+        $isServiceExpr = "(
+            payment_allocations.merchant_order_id LIKE 'SO-%'
+            OR payment_allocations.merchant_order_id LIKE 'SRV%'
+            OR payment_allocations.merchant_order_id LIKE 'ORD-JASA%'
+            OR payment_allocations.merchant_order_id LIKE 'SERVICE%'
+            OR payment_allocations.merchant_order_id LIKE '%-diagnosis%'
+            OR payment_allocations.merchant_order_id LIKE '%-service_execution%'
+        )";
 
-        // 1. Fee Aplikasi Pelanggan Barang (05A)
-        $customerProductFee = (int) DB::table('payment_allocations')
+        // Single-pass aggregate across paid allocations instead of 4 redundant full joins
+        $allocAgg = DB::table('payment_allocations')
             ->join('payment_intents', 'payment_allocations.finance_checkout_id', '=', 'payment_intents.finance_checkout_id')
             ->where('payment_intents.status', 'PAID')
-            ->whereNot($servicePredicate)
-            ->sum('payment_allocations.app_fee_allocated_idr');
+            ->selectRaw("
+                COALESCE(SUM(CASE WHEN NOT {$isServiceExpr} THEN payment_allocations.app_fee_allocated_idr ELSE 0 END), 0) AS customer_product_fee,
+                COALESCE(SUM(CASE WHEN NOT {$isServiceExpr} THEN payment_allocations.merchant_commission_idr ELSE 0 END), 0) AS merchant_product_commission,
+                COALESCE(SUM(CASE WHEN {$isServiceExpr} THEN payment_allocations.app_fee_allocated_idr ELSE 0 END), 0) AS customer_service_fee,
+                COALESCE(SUM(CASE WHEN {$isServiceExpr} THEN payment_allocations.merchant_commission_idr ELSE 0 END), 0) AS provider_commission
+            ")
+            ->first();
 
-        // 2. Komisi Penjualan Toko Barang (05A)
-        $merchantProductCommission = (int) DB::table('payment_allocations')
-            ->join('payment_intents', 'payment_allocations.finance_checkout_id', '=', 'payment_intents.finance_checkout_id')
-            ->where('payment_intents.status', 'PAID')
-            ->whereNot($servicePredicate)
-            ->sum('payment_allocations.merchant_commission_idr');
-
-        // 3. Fee Aplikasi Pelanggan Jasa (05B)
-        $customerServiceFee = (int) DB::table('payment_allocations')
-            ->join('payment_intents', 'payment_allocations.finance_checkout_id', '=', 'payment_intents.finance_checkout_id')
-            ->where('payment_intents.status', 'PAID')
-            ->where($servicePredicate)
-            ->sum('payment_allocations.app_fee_allocated_idr');
-
-        // 4. Komisi Mitra Jasa (05B)
-        $providerCommission = (int) DB::table('payment_allocations')
-            ->join('payment_intents', 'payment_allocations.finance_checkout_id', '=', 'payment_intents.finance_checkout_id')
-            ->where('payment_intents.status', 'PAID')
-            ->where($servicePredicate)
-            ->sum('payment_allocations.merchant_commission_idr');
+        $customerProductFee = (int) ($allocAgg->customer_product_fee ?? 0);
+        $merchantProductCommission = (int) ($allocAgg->merchant_product_commission ?? 0);
+        $customerServiceFee = (int) ($allocAgg->customer_service_fee ?? 0);
+        $providerCommission = (int) ($allocAgg->provider_commission ?? 0);
 
         $paymentVolume = (int) DB::table('payment_intents')
             ->where('status', 'PAID')
@@ -251,9 +240,9 @@ class FeePolicyController extends Controller
             ->sum('merchant_entitlement_idr');
 
         $serviceProviderOrgIds = DB::table('payment_allocations')
-            ->where($servicePredicate)
+            ->whereRaw($isServiceExpr)
+            ->distinct()
             ->pluck('merchant_org_id')
-            ->unique()
             ->filter()
             ->values()
             ->toArray();
@@ -264,26 +253,29 @@ class FeePolicyController extends Controller
         ];
         $providerOrgIds = array_values(array_unique(array_merge($serviceProviderOrgIds, $knownProviderOrgs)));
 
-        // S-Pay Mitra Toko Tersedia (Barang 05A)
-        $merchantPayable = (int) DB::table('spay_accounts')
-            ->where('owner_type', 'MERCHANT_ORGANIZATION')
-            ->whereNotIn('owner_external_id', $providerOrgIds)
-            ->sum('available_idr');
+        // Single-pass S-Pay balance grouping across Customer, Merchant, and Provider
+        $spayRows = DB::table('spay_accounts')
+            ->select('owner_type', 'owner_external_id', 'available_idr')
+            ->get();
 
-        // S-Pay Mitra Jasa Tersedia (Servis 05B)
-        $providerPayable = (int) DB::table('spay_accounts')
-            ->where(function ($q) use ($providerOrgIds) {
-                $q->whereIn('owner_type', ['PROVIDER_ORGANIZATION', 'PROVIDER', 'SERVICE_PROVIDER'])
-                  ->orWhere(function ($sub) use ($providerOrgIds) {
-                      $sub->where('owner_type', 'MERCHANT_ORGANIZATION')
-                          ->whereIn('owner_external_id', $providerOrgIds);
-                  });
-            })
-            ->sum('available_idr');
+        $merchantPayable = 0;
+        $providerPayable = 0;
+        $customerRefundBalance = 0;
+        $providerOrgSet = array_flip($providerOrgIds);
 
-        $customerRefundBalance = (int) DB::table('spay_accounts')
-            ->where('owner_type', 'CUSTOMER')
-            ->sum('available_idr');
+        foreach ($spayRows as $row) {
+            $avail = (int) $row->available_idr;
+            if ($row->owner_type === 'CUSTOMER') {
+                $customerRefundBalance += $avail;
+            } elseif (
+                in_array($row->owner_type, ['PROVIDER_ORGANIZATION', 'PROVIDER', 'SERVICE_PROVIDER'], true)
+                || ($row->owner_type === 'MERCHANT_ORGANIZATION' && isset($providerOrgSet[(string) $row->owner_external_id]))
+            ) {
+                $providerPayable += $avail;
+            } elseif ($row->owner_type === 'MERCHANT_ORGANIZATION') {
+                $merchantPayable += $avail;
+            }
+        }
 
         return ApiResponse::success([
             'customer_product_app_fee_idr' => $customerProductFee,

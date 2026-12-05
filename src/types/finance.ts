@@ -300,15 +300,23 @@ export interface BackendPaymentIntent {
   id: string;
   finance_checkout_id: string;
   method: string;
+  channel_code?: string | null;
   provider: string;
+  provider_display?: string;
   provider_reference?: string | null;
   instruction_payload?: any;
   amount_idr: number;
+  base_amount_idr?: number;
+  gateway_fee_idr?: number;
+  gateway_fee_snapshot?: Record<string, unknown> | null;
   currency: string;
   status: "PENDING" | "PAID" | "FAILED" | "EXPIRED" | "PARTIALLY_REFUNDED" | "REFUNDED";
   issued_at: string;
   expires_at?: string | null;
   paid_at?: string | null;
+  email_receipt_status?: "PENDING" | "SENT" | "FAILED" | "SKIPPED" | string | null;
+  email_receipt_sent_at?: string | null;
+  is_real_payment?: boolean;
   is_active: boolean;
   checkout?: {
     id: string;

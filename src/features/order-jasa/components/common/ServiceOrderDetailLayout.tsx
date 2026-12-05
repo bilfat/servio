@@ -43,6 +43,8 @@ import { FollowUpOrderDraftModal } from "./FollowUpOrderDraftModal";
 import { CompleteOrderSummaryModal } from "./CompleteOrderSummaryModal";
 import { ConfirmServiceCompletionModal } from "./ConfirmServiceCompletionModal";
 import { getStoredWorkerPhoto, useWorkerPhoto } from "@/features/worker/workerPhotoHelper";
+import { financeServiceApi, FinancePaymentDetail } from "@/lib/financeServiceApi";
+import { orderJasaApi } from "@/lib/orderJasaApi";
 import { useAfterSales } from "@/features/afterSales/useAfterSales";
 import {
   OrderReviewModal,
@@ -233,6 +235,7 @@ export function ServiceOrderDetailLayout({
   // Payment modal state
   const [activePaymentModal, setActivePaymentModal] = useState<{
     type: "DIAGNOSIS" | "EXECUTION";
+    obligationId?: string;
     invoiceNo: string;
     paymentId?: string;
     amount: number;
@@ -241,8 +244,79 @@ export function ServiceOrderDetailLayout({
     expiresAt: string;
   } | null>(null);
   const [selectedMethod, setSelectedMethod] = useState<string>("QRIS");
+  const [modalPaymentDetail, setModalPaymentDetail] = useState<FinancePaymentDetail | null>(null);
+  const [isLoadingPaymentDetail, setIsLoadingPaymentDetail] = useState(false);
+  const [isSwitchingPaymentMethod, setIsSwitchingPaymentMethod] = useState(false);
   const [isSimulatingPayment, setIsSimulatingPayment] = useState(false);
   const [isRetryingPayment, setIsRetryingPayment] = useState(false);
+
+  useEffect(() => {
+    const pid = activePaymentModal?.paymentId;
+    if (!pid || pid.startsWith("INV-")) {
+      setModalPaymentDetail(null);
+      return;
+    }
+    let cancelled = false;
+    setIsLoadingPaymentDetail(true);
+    financeServiceApi.customer
+      .getPayment(pid)
+      .then((res) => {
+        if (!cancelled && res.data) {
+          setModalPaymentDetail(res.data);
+          if (res.data.channel_code) {
+            setSelectedMethod(res.data.channel_code);
+          }
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setModalPaymentDetail(null);
+      })
+      .finally(() => {
+        if (!cancelled) setIsLoadingPaymentDetail(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [activePaymentModal?.paymentId]);
+
+  const handleModalSwitchMethod = async (channelCode: string) => {
+    if (!activePaymentModal || isSwitchingPaymentMethod) return;
+    setSelectedMethod(channelCode);
+    if (!activePaymentModal.obligationId) {
+      setToastMessage("Kanal dipilih. Lanjutkan pembayaran dengan kode tagihan terbaru.");
+      return;
+    }
+    setIsSwitchingPaymentMethod(true);
+    try {
+      const res = await orderJasaApi.switchPaymentMethod(order.id, {
+        obligation_id: activePaymentModal.obligationId,
+        payment_method: channelCode,
+      });
+      const switched = res.data;
+      if (switched?.payment_id) {
+        setActivePaymentModal((prev) =>
+          prev
+            ? {
+                ...prev,
+                paymentId: switched.payment_id,
+                method: channelCode,
+                vaNumber: switched.payment_instruction?.va_number || prev.vaNumber,
+                expiresAt: switched.expires_at || prev.expiresAt,
+              }
+            : null
+        );
+        const detailRes = await financeServiceApi.customer.getPayment(switched.payment_id);
+        if (detailRes.data) {
+          setModalPaymentDetail(detailRes.data);
+        }
+      }
+      await refreshCurrentOrder(order.id);
+    } catch (e: any) {
+      setToastMessage(e?.message || "Gagal memperbarui kanal pembayaran.");
+    } finally {
+      setIsSwitchingPaymentMethod(false);
+    }
+  };
 
   const [showCancelModal, setShowCancelModal] = useState(false);
   const [cancelReason, setCancelReason] = useState("");
@@ -586,11 +660,12 @@ export function ServiceOrderDetailLayout({
               if (diagPayment) {
                 setActivePaymentModal({
                   type: "DIAGNOSIS",
+                  obligationId: (diagPayment as any).obligationId,
                   invoiceNo: diagPayment.invoiceNo,
                   paymentId: diagPayment.paymentId,
                   amount: diagPayment.amount,
                   method: diagPayment.method || "QRIS",
-                  vaNumber: diagPayment.vaNumber || "827708123456789",
+                  vaNumber: diagPayment.vaNumber,
                   expiresAt: diagPayment.expiresAt,
                 });
                 setSelectedMethod(diagPayment.method || "QRIS");
@@ -600,14 +675,15 @@ export function ServiceOrderDetailLayout({
               if (execPayment) {
                 setActivePaymentModal({
                   type: "EXECUTION",
+                  obligationId: (execPayment as any).obligationId,
                   invoiceNo: execPayment.invoiceNo,
                   paymentId: execPayment.paymentId,
                   amount: execPayment.amount,
-                  method: execPayment.method || "BCA_VA",
-                  vaNumber: execPayment.vaNumber || "827708123456789",
+                  method: execPayment.method || "QRIS",
+                  vaNumber: execPayment.vaNumber,
                   expiresAt: execPayment.expiresAt,
                 });
-                setSelectedMethod(execPayment.method || "BCA_VA");
+                setSelectedMethod(execPayment.method || "QRIS");
               }
             }}
             onReviewDiagnosis={() => setIsDiagnosisReviewOpen(true)}
@@ -1280,50 +1356,50 @@ export function ServiceOrderDetailLayout({
                         <div className="space-y-2 pt-1">
                           <button
                             type="button"
-                            disabled={isSimulatingPayment}
-                            onClick={async () => {
-                              setIsSimulatingPayment(true);
-                              try {
-                                await simulateFinancePayment(
-                                  execPayment.paymentId || execPayment.invoiceNo,
-                                  "PAID",
-                                  order.id,
-                                  execPayment.amount
-                                );
-                                await refreshCurrentOrder(order.id);
-                                setToastMessage("Pembayaran berhasil diverifikasi oleh Finance! Pesanan otomatis beralih ke tahap menunggu teknisi menutup kunjungan.");
-                              } catch (e: any) {
-                                setToastMessage(e?.message || "Gagal memproses pembayaran ke Finance.");
-                              } finally {
-                                setIsSimulatingPayment(false);
-                              }
+                            onClick={() => {
+                              setActivePaymentModal({
+                                type: "EXECUTION",
+                                obligationId: (execPayment as any).obligationId,
+                                invoiceNo: execPayment.invoiceNo,
+                                paymentId: execPayment.paymentId,
+                                amount: execPayment.amount,
+                                method: execPayment.method || "QRIS",
+                                vaNumber: execPayment.vaNumber,
+                                expiresAt: execPayment.expiresAt,
+                              });
                             }}
-                            className="w-full py-2.5 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs transition shadow-xs flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
+                            className="w-full py-2.5 px-4 rounded-xl bg-[#0F4C81] hover:bg-[#0c3c66] text-white font-bold text-xs transition shadow-xs flex items-center justify-center gap-2 cursor-pointer"
                           >
-                            <CheckCircle size={16} weight="bold" className={isSimulatingPayment ? "animate-spin" : ""} />
-                            <span>
-                              {isSimulatingPayment
-                                ? "Memverifikasi ke Finance 06..."
-                                : `Bayar & Lunasi Tagihan (${formatRupiah(execPayment.amount)}) — Kirim ke Finance 06`}
+                            <CreditCard size={16} weight="bold" />
+                            <span className="tabular-nums">
+                              Pilih Metode &amp; Bayar Tagihan ({formatRupiah(execPayment.amount)})
                             </span>
                           </button>
 
                           <button
                             type="button"
-                            onClick={() => {
-                              setActivePaymentModal({
-                                type: "EXECUTION",
-                                invoiceNo: execPayment.invoiceNo,
-                                paymentId: execPayment.paymentId,
-                                amount: execPayment.amount,
-                                method: selectedMethod,
-                                vaNumber: execPayment.vaNumber || "827708123456789",
-                                expiresAt: execPayment.expiresAt,
-                              });
+                            disabled={isSimulatingPayment}
+                            onClick={async () => {
+                              setIsSimulatingPayment(true);
+                              try {
+                                const pid = execPayment.paymentId;
+                                if (pid && !pid.startsWith("INV-")) {
+                                  const syncRes = await financeServiceApi.customer.syncPaymentStatus(pid);
+                                  if (syncRes.data?.sync_message) {
+                                    setToastMessage(syncRes.data.sync_message);
+                                  }
+                                }
+                                await refreshCurrentOrder(order.id);
+                              } catch (e: any) {
+                                setToastMessage(e?.message || "Gagal memeriksa status pembayaran.");
+                              } finally {
+                                setIsSimulatingPayment(false);
+                              }
                             }}
-                            className="w-full py-2 px-3 rounded-xl border border-slate-200 text-slate-600 hover:bg-slate-100 font-bold text-xs transition cursor-pointer"
+                            className="w-full py-2 px-3 rounded-xl border border-slate-200 text-slate-700 hover:bg-slate-100 font-bold text-xs transition cursor-pointer flex items-center justify-center gap-2 disabled:opacity-50"
                           >
-                            Buka Dialog Pembayaran Lengkap
+                            <ArrowsClockwise size={14} weight="bold" className={isSimulatingPayment ? "animate-spin" : ""} />
+                            <span>{isSimulatingPayment ? "Memeriksa Status..." : "Cek Status Pembayaran"}</span>
                           </button>
                         </div>
                       </div>
@@ -2257,9 +2333,21 @@ export function ServiceOrderDetailLayout({
       )}
 
       {/* Interactive Payment Gateway Modal */}
-      {activePaymentModal && (
+      {activePaymentModal && (() => {
+        const instr = modalPaymentDetail?.payment_instruction;
+        const baseAmt = modalPaymentDetail?.base_amount_idr ?? activePaymentModal.amount;
+        const methodFee = modalPaymentDetail?.gateway_fee_idr ?? 0;
+        const totalAmt = modalPaymentDetail?.amount_idr ?? baseAmt + methodFee;
+        const activeChan = (modalPaymentDetail?.channel_code || selectedMethod || "QRIS").toUpperCase();
+        const isQris = activeChan === "QRIS" || instr?.type === "SERVIO_QRIS";
+        const isMandiriBill = instr?.type === "SERVIO_MANDIRI_BILL" || (activeChan === "VA_MANDIRI" && Boolean(instr?.biller_code));
+        const modalQrUrl = instr?.qr_url || "";
+        const modalQrString = instr?.qr_string || "";
+        const modalVa = instr?.va_number || activePaymentModal.vaNumber || "";
+
+        return (
         <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-white rounded-3xl p-6 sm:p-7 max-w-md w-full shadow-2xl space-y-5 animate-in fade-in zoom-in-95 duration-150">
+          <div className="bg-white rounded-3xl p-6 sm:p-7 max-w-md w-full shadow-2xl space-y-4 animate-in fade-in zoom-in-95 duration-150">
             <div className="flex items-center justify-between pb-3 border-b border-slate-100">
               <div className="flex items-center gap-2">
                 <div className="w-8 h-8 rounded-xl bg-sky-50 text-primary flex items-center justify-center font-bold">
@@ -2281,33 +2369,48 @@ export function ServiceOrderDetailLayout({
               </button>
             </div>
 
-            <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200/80 space-y-1">
-              <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block">Total Tagihan</span>
-              <div className="text-2xl font-bold font-display text-slate-900 font-mono">
-                {formatRupiah(activePaymentModal.amount)}
+            <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200/80 space-y-1.5">
+              <div className="flex items-center justify-between text-[11px] text-slate-500">
+                <span>Tagihan Pokok Layanan</span>
+                <span className="font-semibold text-slate-800 tabular-nums">{formatRupiah(baseAmt)}</span>
               </div>
-              <span className="text-[10px] text-slate-500 block">SLA Pembayaran: 6 Jam sejak diterbitkan</span>
+              {methodFee > 0 && (
+                <div className="flex items-center justify-between text-[11px] text-slate-500">
+                  <span>Biaya Metode Pembayaran</span>
+                  <span className="font-semibold text-slate-800 tabular-nums">{formatRupiah(methodFee)}</span>
+                </div>
+              )}
+              <div className="flex items-center justify-between pt-1.5 border-t border-slate-200">
+                <span className="text-xs font-bold text-slate-700">Total Pembayaran</span>
+                <span className="text-xl font-bold font-display text-[#0F4C81] font-mono tabular-nums">
+                  {formatRupiah(totalAmt)}
+                </span>
+              </div>
+              <span className="text-[10px] text-slate-400 block">Batas Waktu: 6 Jam sejak tagihan diterbitkan</span>
             </div>
 
             {/* Metode Pembayaran */}
             <div className="space-y-2">
               <span className="text-[10px] font-bold text-slate-500 uppercase tracking-wider block">
-                Pilih Metode Pembayaran
+                Pilih Kanal Pembayaran Servio
               </span>
-              <div className="grid grid-cols-2 gap-2">
+              <div className="grid grid-cols-3 gap-1.5">
                 {[
-                  { id: "QRIS", name: "QRIS Dinamis" },
-                  { id: "BCA_VA", name: "BCA Virtual Account" },
-                  { id: "MANDIRI_VA", name: "Mandiri VA" },
-                  { id: "BRI_VA", name: "BRI Virtual Account" },
+                  { id: "QRIS", name: "QRIS" },
+                  { id: "VA_BCA", name: "VA BCA" },
+                  { id: "VA_MANDIRI", name: "Mandiri Bill" },
+                  { id: "VA_BRI", name: "VA BRI" },
+                  { id: "VA_BNI", name: "VA BNI" },
+                  { id: "VA_PERMATA", name: "VA Permata" },
                 ].map((m) => (
                   <button
                     key={m.id}
                     type="button"
-                    onClick={() => setSelectedMethod(m.id)}
-                    className={`p-2.5 rounded-xl border text-left text-xs font-bold transition-all ${
-                      selectedMethod === m.id
-                        ? "border-primary bg-sky-50/60 text-primary ring-1 ring-primary"
+                    disabled={isSwitchingPaymentMethod}
+                    onClick={() => handleModalSwitchMethod(m.id)}
+                    className={`p-2 rounded-xl border text-center text-[11px] font-bold transition-all cursor-pointer disabled:opacity-60 ${
+                      activeChan === m.id
+                        ? "border-primary bg-sky-50/70 text-primary ring-1 ring-primary"
                         : "border-slate-200 text-slate-700 hover:bg-slate-50"
                     }`}
                   >
@@ -2318,37 +2421,95 @@ export function ServiceOrderDetailLayout({
             </div>
 
             {/* Instruction display */}
-            {selectedMethod === "QRIS" ? (
+            {isLoadingPaymentDetail || isSwitchingPaymentMethod ? (
+              <div className="p-6 rounded-2xl bg-slate-50 border border-slate-200 text-center text-xs text-slate-500">
+                Memuat instruksi pembayaran resmi Servio...
+              </div>
+            ) : isQris ? (
               <div className="p-4 rounded-2xl bg-white border border-slate-200 text-center space-y-2">
-                <span className="text-[10px] font-bold text-slate-500 uppercase block">Scan QRIS melalui aplikasi banking/e-wallet Anda</span>
-                <div className="w-36 h-36 mx-auto bg-slate-100 rounded-xl flex items-center justify-center border border-slate-200 overflow-hidden p-2">
-                  <img
-                    src="https://api.qrserver.com/v1/create-qr-code/?size=150x150&data=00020101021226580016ID.CO.SERVIO.WWW01189360099900000123455204581253033605802ID5913SERVIO PAY6007JAKARTA"
-                    alt="QRIS Payment Code"
-                    className="w-full h-full object-contain"
-                  />
+                <span className="text-[10px] font-bold text-slate-500 uppercase block">
+                  Pindai QRIS dengan Aplikasi e-Wallet atau Mobile Banking
+                </span>
+                <div className="w-40 h-40 mx-auto bg-slate-50 rounded-xl flex items-center justify-center border border-slate-200 overflow-hidden p-2">
+                  {modalQrUrl ? (
+                    <img src={modalQrUrl} alt="Kode QR Pembayaran Servio" className="w-full h-full object-contain" />
+                  ) : modalQrString ? (
+                    <img
+                      src={`https://api.qrserver.com/v1/create-qr-code/?size=160x160&data=${encodeURIComponent(modalQrString)}`}
+                      alt="Kode QR Pembayaran Servio"
+                      className="w-full h-full object-contain"
+                    />
+                  ) : (
+                    <span className="text-[11px] text-slate-400">Menunggu kode QR dari kanal pembayaran...</span>
+                  )}
                 </div>
-                <span className="text-[10px] text-slate-400 block font-mono">NMID: ID1020000123456 • SERVIO PAY</span>
+                <span className="text-[10px] text-slate-400 block font-mono">
+                  Ref: {modalPaymentDetail?.provider_reference || activePaymentModal.invoiceNo}
+                </span>
+              </div>
+            ) : isMandiriBill ? (
+              <div className="p-3.5 rounded-2xl bg-slate-50 border border-slate-200 space-y-2 text-xs">
+                <span className="text-[10px] font-bold text-slate-500 uppercase block">Mandiri Bill Payment</span>
+                <div className="grid grid-cols-2 gap-2">
+                  <div className="bg-white p-2.5 rounded-xl border border-slate-200">
+                    <span className="text-[10px] text-slate-400 block">Kode Perusahaan</span>
+                    <div className="flex items-center justify-between mt-0.5 font-mono font-bold text-slate-900">
+                      <span>{instr?.biller_code || "-"}</span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (instr?.biller_code && typeof navigator !== "undefined" && navigator.clipboard) {
+                            navigator.clipboard.writeText(instr.biller_code);
+                            setToastMessage("Kode Perusahaan disalin!");
+                          }
+                        }}
+                        className="text-[11px] font-sans text-primary hover:underline cursor-pointer"
+                      >
+                        Salin
+                      </button>
+                    </div>
+                  </div>
+                  <div className="bg-white p-2.5 rounded-xl border border-slate-200">
+                    <span className="text-[10px] text-slate-400 block">Kode Bayar</span>
+                    <div className="flex items-center justify-between mt-0.5 font-mono font-bold text-slate-900">
+                      <span>{instr?.bill_key || "-"}</span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (instr?.bill_key && typeof navigator !== "undefined" && navigator.clipboard) {
+                            navigator.clipboard.writeText(instr.bill_key);
+                            setToastMessage("Kode Bayar disalin!");
+                          }
+                        }}
+                        className="text-[11px] font-sans text-primary hover:underline cursor-pointer"
+                      >
+                        Salin
+                      </button>
+                    </div>
+                  </div>
+                </div>
               </div>
             ) : (
               <div className="p-3.5 rounded-2xl bg-slate-50 border border-slate-200 space-y-1.5 text-xs">
-                <span className="text-[10px] font-bold text-slate-400 uppercase block">Nomor Virtual Account</span>
+                <span className="text-[10px] font-bold text-slate-400 uppercase block">
+                  Nomor Virtual Account ({activeChan.replace("VA_", "")})
+                </span>
                 <div className="flex items-center justify-between bg-white px-3 py-2 rounded-xl border border-slate-200 font-mono text-sm font-bold text-slate-900">
-                  <span>{activePaymentModal.vaNumber || "827708123456789"}</span>
+                  <span>{modalVa || "Memuat nomor VA..."}</span>
                   <button
                     type="button"
                     onClick={() => {
-                      if (typeof navigator !== "undefined" && navigator.clipboard) {
-                        navigator.clipboard.writeText(activePaymentModal.vaNumber || "827708123456789");
+                      if (modalVa && typeof navigator !== "undefined" && navigator.clipboard) {
+                        navigator.clipboard.writeText(modalVa.replace(/\s+/g, ""));
+                        setToastMessage("Nomor VA disalin ke clipboard!");
                       }
-                      setToastMessage("Nomor VA disalin ke clipboard!");
                     }}
-                    className="text-xs text-primary hover:underline font-sans font-bold"
+                    className="text-xs text-primary hover:underline font-sans font-bold cursor-pointer"
                   >
                     Salin
                   </button>
                 </div>
-                <span className="text-[10px] text-slate-400 block">Bank menerima pembayaran dari semua channel ATM &amp; m-Banking.</span>
+                <span className="text-[10px] text-slate-400 block">Pembayaran terverifikasi otomatis oleh sistem Servio.</span>
               </div>
             )}
 
@@ -2359,33 +2520,44 @@ export function ServiceOrderDetailLayout({
                 onClick={async () => {
                   setIsSimulatingPayment(true);
                   try {
-                    await simulateFinancePayment(activePaymentModal.paymentId || activePaymentModal.invoiceNo, "PAID");
+                    const pid = activePaymentModal.paymentId;
+                    if (pid && !pid.startsWith("INV-")) {
+                      const syncRes = await financeServiceApi.customer.syncPaymentStatus(pid);
+                      if (syncRes.data) {
+                        setModalPaymentDetail(syncRes.data);
+                        if (syncRes.data.sync_message) {
+                          setToastMessage(syncRes.data.sync_message);
+                        }
+                        if (syncRes.data.status === "PAID") {
+                          setActivePaymentModal(null);
+                        }
+                      }
+                    }
                     await refreshCurrentOrder(order.id);
-                    setToastMessage("Pembayaran berhasil diverifikasi oleh Finance 06! Pesanan otomatis diperbarui.");
-                    setActivePaymentModal(null);
                   } catch (e: any) {
-                    setToastMessage(e?.message || "Gagal memproses simulasi pembayaran.");
+                    setToastMessage(e?.message || "Gagal memeriksa status pembayaran.");
                   } finally {
                     setIsSimulatingPayment(false);
                   }
                 }}
-                className="w-full py-3 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs transition shadow-xs flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
+                className="w-full py-3 px-4 rounded-xl bg-[#0F4C81] hover:bg-[#0c3c66] text-white font-bold text-xs transition shadow-xs flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
               >
-                <CheckCircle size={16} weight="bold" className={isSimulatingPayment ? "animate-spin" : ""} />
-                <span>{isSimulatingPayment ? "Memverifikasi ke Finance 06..." : "Bayar Sekarang (Simulasi Real Finance 06)"}</span>
+                <ArrowsClockwise size={16} weight="bold" className={isSimulatingPayment ? "animate-spin" : ""} />
+                <span>{isSimulatingPayment ? "Memeriksa Status..." : "Cek Status Pembayaran"}</span>
               </button>
 
               <button
                 type="button"
                 onClick={() => setActivePaymentModal(null)}
-                className="w-full py-2.5 px-4 rounded-xl border border-slate-200 text-slate-600 hover:bg-slate-50 font-bold text-xs transition"
+                className="w-full py-2.5 px-4 rounded-xl border border-slate-200 text-slate-600 hover:bg-slate-50 font-bold text-xs transition cursor-pointer"
               >
                 Tutup &amp; Bayar Nanti
               </button>
             </div>
           </div>
         </div>
-      )}
+        );
+      })()}
 
       {/* Phase 07 Service Order Review Modal (C06 / C07) */}
       <OrderReviewModal

@@ -3,7 +3,7 @@
 import React, { useState, useEffect, useCallback, useMemo } from "react";
 import { MagnifyingGlass, ArrowsClockwise, Eye, ShieldCheck, ChartBar } from "@phosphor-icons/react";
 import { DataTable, DataTableColumn } from "@/components/ui/DataTable";
-import { Drawer } from "@/components/ui/Drawer";
+import { Modal } from "@/components/ui/Modal";
 import { orderJasaApi, ServiceAnalyticsItem } from "@/lib/orderJasaApi";
 import { useOrderJasa } from "@/features/order-jasa/hooks/useOrderJasa";
 import {
@@ -243,26 +243,34 @@ export function ServicePerformanceTab({ onSelectServiceName }: ServicePerformanc
         emptyDescription="Statistik berapa kali setiap layanan dipesan atau berhenti di tahap diagnosis akan tampil di sini."
       />
 
-      <Drawer
+      <Modal
         isOpen={Boolean(selectedItem)}
         onClose={() => setSelectedItem(null)}
-        position="right"
-        size="md"
+        size="lg"
         title={selectedItem?.service_name || "Rincian Performa Layanan"}
         description="Analisis konversi pemesanan hingga pengerjaan selesai"
         footer={
-          onSelectServiceName && selectedItem ? (
+          <div className="w-full flex items-center justify-between gap-2">
             <button
               type="button"
-              onClick={() => {
-                onSelectServiceName(selectedItem.service_name);
-                setSelectedItem(null);
-              }}
-              className="px-4 py-2 rounded-xl bg-[#0F4C81] text-white text-xs font-bold hover:bg-[#0c3c66] cursor-pointer"
+              onClick={() => setSelectedItem(null)}
+              className="px-4 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-bold text-slate-700 cursor-pointer"
             >
-              Lihat di Daftar Layanan
+              Tutup
             </button>
-          ) : undefined
+            {onSelectServiceName && selectedItem && (
+              <button
+                type="button"
+                onClick={() => {
+                  onSelectServiceName(selectedItem.service_name);
+                  setSelectedItem(null);
+                }}
+                className="px-4 py-2 rounded-xl bg-[#0F4C81] text-white text-xs font-bold hover:bg-[#0c3c66] cursor-pointer"
+              >
+                Lihat di Daftar Layanan
+              </button>
+            )}
+          </div>
         }
       >
         {selectedItem && (
@@ -270,7 +278,7 @@ export function ServicePerformanceTab({ onSelectServiceName }: ServicePerformanc
             <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200 space-y-2.5">
               <div className="flex items-center gap-2 font-bold text-slate-900">
                 <ChartBar size={16} weight="duotone" className="text-[#0F4C81]" />
-                <span>Ringkasan Corong Pemesanan</span>
+                <span>Ringkasan Penyelesaian Layanan</span>
               </div>
               <div className="grid grid-cols-2 gap-3 pt-1">
                 <div className="p-3 rounded-xl bg-white border border-slate-200">
@@ -316,7 +324,7 @@ export function ServicePerformanceTab({ onSelectServiceName }: ServicePerformanc
             </div>
           </div>
         )}
-      </Drawer>
+      </Modal>
     </div>
   );
 }

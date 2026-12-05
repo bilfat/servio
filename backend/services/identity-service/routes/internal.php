@@ -21,4 +21,10 @@ Route::prefix('internal/v1')->middleware('identity.internal')->group(function ()
 
     // I06: GET /internal/v1/users/{userId}/addresses/{addressId}
     Route::get('/users/{userId}/addresses/{addressId}', [InternalIdentityController::class, 'getUserAddress']);
+
+    // I07: GET /internal/v1/users/{userId}/contact
+    Route::get('/users/{userId}/contact', [InternalIdentityController::class, 'getUserContact']);
+
+    // I08: POST /internal/v1/emails/payment-receipt
+    Route::post('/emails/payment-receipt', [InternalIdentityController::class, 'sendPaymentReceiptEmail']);
 });

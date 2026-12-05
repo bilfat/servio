@@ -20,6 +20,8 @@ import {
   ChatCircleDots,
 } from "@phosphor-icons/react";
 import { MockMerchantOrder, DeliveryMethod, DeliveryProvider } from "@/types/order-barang";
+import { AfterSalesCase } from "@/types/afterSales";
+import { OrderWarrantyEntitlement } from "@/lib/afterSalesApi";
 import { formatRupiah, formatDateTimeIndo } from "../helpers";
 
 // ==========================================
@@ -900,6 +902,8 @@ interface MerchantOrderDetailModalProps {
   isOpen: boolean;
   onClose: () => void;
   currentTime?: Date;
+  warrantyEntitlements?: OrderWarrantyEntitlement[];
+  linkedCases?: AfterSalesCase[];
   onStartProcessing?: (order: MockMerchantOrder) => void;
   onCancelOperational?: (order: MockMerchantOrder) => void;
   onPackOrder?: (order: MockMerchantOrder) => void;
@@ -916,6 +920,8 @@ export function MerchantOrderDetailModal({
   isOpen,
   onClose,
   currentTime,
+  warrantyEntitlements = [],
+  linkedCases = [],
   onStartProcessing,
   onCancelOperational,
   onPackOrder,
@@ -926,24 +932,7 @@ export function MerchantOrderDetailModal({
   onRetryDelivery,
   onViewProof,
 }: MerchantOrderDetailModalProps) {
-  if (!isOpen || !order) return null;
-
-  const isUnpaid = order.status === "PAYMENT_PENDING" || order.status === "CREATED";
-  const isCancellationPending = order.cancellationRequest?.status === "PENDING";
-  const isDeliveryFailed = order.delivery.deliveryStatus === "FAILED";
-
-  const createdAtTime = new Date(order.createdAt).getTime();
-  const expiresAtTime = createdAtTime + 6 * 3600 * 1000;
-  const nowMs = currentTime?.getTime() || Date.now();
-  const diffMs = Math.max(0, expiresAtTime - nowMs);
-  const hours = Math.floor(diffMs / (1000 * 60 * 60));
-  const minutes = Math.floor((diffMs % (1000 * 60 * 60)) / (1000 * 60));
-  const seconds = Math.floor((diffMs % (1000 * 60)) / 1000);
-  const countdownFormatted = diffMs <= 0
-    ? "Waktu Pembayaran Habis"
-    : `${String(hours).padStart(2, "0")}:${String(minutes).padStart(2, "0")}:${String(seconds).padStart(2, "0")}`;
-
-  // Sequential Downward Flow Animation for Timeline (starts at step 0 and flows to the currently running step)
+  // Sequential Downward Flow Animation for Timeline (must run unconditionally before early return)
   const [animatedTimelineIndex, setAnimatedTimelineIndex] = useState<number>(0);
 
   useEffect(() => {
@@ -977,6 +966,23 @@ export function MerchantOrderDetailModal({
       if (interval) clearInterval(interval);
     };
   }, [isOpen, order?.id, order?.timeline?.length]);
+
+  if (!isOpen || !order) return null;
+
+  const isUnpaid = order.status === "PAYMENT_PENDING" || order.status === "CREATED";
+  const isCancellationPending = order.cancellationRequest?.status === "PENDING";
+  const isDeliveryFailed = order.delivery.deliveryStatus === "FAILED";
+
+  const createdAtTime = new Date(order.createdAt).getTime();
+  const expiresAtTime = createdAtTime + 6 * 3600 * 1000;
+  const nowMs = currentTime?.getTime() || Date.now();
+  const diffMs = Math.max(0, expiresAtTime - nowMs);
+  const hours = Math.floor(diffMs / (1000 * 60 * 60));
+  const minutes = Math.floor((diffMs % (1000 * 60 * 60)) / (1000 * 60));
+  const seconds = Math.floor((diffMs % (1000 * 60)) / 1000);
+  const countdownFormatted = diffMs <= 0
+    ? "Waktu Pembayaran Habis"
+    : `${String(hours).padStart(2, "0")}:${String(minutes).padStart(2, "0")}:${String(seconds).padStart(2, "0")}`;
 
   const getStatusBadgeConfig = () => {
     switch (order.status) {
@@ -1559,6 +1565,98 @@ export function MerchantOrderDetailModal({
                   <p className="text-[11px] text-emerald-700 mt-0.5">
                     Dana sebesar <strong>{formatRupiah(order.pricing.itemsSubtotal + order.pricing.shippingFee)}</strong> telah masuk ke saldo dompet S-Pay toko.
                   </p>
+                </div>
+              )}
+
+              {(order.status === "COMPLETED" || warrantyEntitlements.length > 0 || linkedCases.length > 0) && (
+                <div className="p-3.5 rounded-xl border border-slate-200 bg-slate-50/70 space-y-2.5 text-xs">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-bold text-slate-900 flex items-center gap-1.5">
+                      <ShieldCheck size={15} weight="duotone" className="text-emerald-600" />
+                      <span>Status Garansi &amp; Pengajuan Purnajual</span>
+                    </span>
+                    <Link
+                      href={`/merchant/warranty?tab=${linkedCases.length > 0 ? ((linkedCases[0].approvedSolution || linkedCases[0].chosenSolution || linkedCases[0].customerRequestedSolution) === "REFUND" ? "refunds" : "returns") : "warranties"}&search=${encodeURIComponent(order.orderNumber)}`}
+                      onClick={() => onClose()}
+                      className="text-[11px] font-bold text-[#0F4C81] hover:underline shrink-0"
+                    >
+                      Buka Halaman Garansi
+                    </Link>
+                  </div>
+
+                  {linkedCases.length > 0 && (
+                    <div className="space-y-1.5">
+                      {linkedCases.map((cs) => {
+                        const isRefund = (cs.approvedSolution || cs.chosenSolution || cs.customerRequestedSolution) === "REFUND";
+                        const targetTab = isRefund ? "refunds" : "returns";
+                        const typeLabel = cs.caseType === "return_product" ? "Retur Barang" : "Klaim Garansi";
+                        return (
+                          <div
+                            key={cs.id}
+                            className="p-2.5 rounded-lg bg-amber-50 border border-amber-200 flex items-center justify-between gap-2"
+                          >
+                            <div className="min-w-0">
+                              <p className="font-bold text-amber-950 text-[11px]">
+                                #{cs.caseNumber} · {typeLabel}
+                              </p>
+                              <p className="text-[10px] text-amber-800 truncate">
+                                Status kasus: {cs.mainStatus}
+                              </p>
+                            </div>
+                            <Link
+                              href={`/merchant/warranty?tab=${targetTab}&search=${encodeURIComponent(order.orderNumber)}`}
+                              onClick={() => onClose()}
+                              className="px-2.5 py-1 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-[10px] font-bold shrink-0 transition"
+                            >
+                              Tindak Lanjuti
+                            </Link>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+
+                  {warrantyEntitlements.length > 0 ? (
+                    <div className="space-y-1.5">
+                      {warrantyEntitlements.map((ent) => {
+                        const isActive = ent.is_active ?? ent.status === "ACTIVE";
+                        return (
+                          <div
+                            key={ent.id}
+                            className={`p-2.5 rounded-lg border flex items-center justify-between gap-2 ${
+                              isActive
+                                ? "bg-emerald-50/70 border-emerald-200 text-emerald-950"
+                                : "bg-white border-slate-200 text-slate-700"
+                            }`}
+                          >
+                            <div className="min-w-0">
+                              <p className="font-bold text-[11px] truncate">
+                                {ent.snapshot_name || "Garansi Toko"}
+                              </p>
+                              <p className="text-[10px] opacity-80 truncate">
+                                {ent.item_title || "Produk Pesanan"}
+                              </p>
+                            </div>
+                            <span
+                              className={`px-2 py-0.5 rounded-full text-[10px] font-bold border shrink-0 ${
+                                isActive
+                                  ? "bg-emerald-100 text-emerald-800 border-emerald-300"
+                                  : "bg-slate-100 text-slate-600 border-slate-200"
+                              }`}
+                            >
+                              {isActive
+                                ? `Aktif (${ent.remaining_days ?? 0} Hari)`
+                                : "Berakhir"}
+                            </span>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  ) : linkedCases.length === 0 ? (
+                    <p className="text-[11px] text-slate-500">
+                      Pesanan selesai ini belum memiliki garansi aktif atau pengajuan klaim/retur dari pembeli.
+                    </p>
+                  ) : null}
                 </div>
               )}
             </div>

@@ -1053,6 +1053,17 @@ function isServiceRoute(path: string): boolean {
   );
 }
 
+function isTransientProxyError(res: Response, contentType: string, method: string, options: RequestInit): boolean {
+  return (
+    !res.ok &&
+    res.status >= 500 &&
+    !contentType.includes("application/json") &&
+    method === "GET" &&
+    !(options as any)?._isRetry &&
+    typeof window !== "undefined"
+  );
+}
+
 function isFinanceRoute(path: string): boolean {
   const p = path.replace(/^\/api\/v1/, "");
   return (
@@ -1841,6 +1852,11 @@ export async function apiFetch<T = unknown>(
       });
 
       const contentType = res.headers.get("content-type") || "";
+      if (isTransientProxyError(res, contentType, method, options)) {
+        await new Promise((resolve) => setTimeout(resolve, 250));
+        return apiFetch<T>(endpoint, { ...options, _isRetry: true, _requestId: requestId } as any);
+      }
+
       let json: any = null;
       if (contentType.includes("application/json")) {
         json = await res.json();
@@ -1994,6 +2010,11 @@ export async function apiFetch<T = unknown>(
       });
 
       const contentType = res.headers.get("content-type") || "";
+      if (isTransientProxyError(res, contentType, method, options)) {
+        await new Promise((resolve) => setTimeout(resolve, 250));
+        return apiFetch<T>(endpoint, { ...options, _isRetry: true, _requestId: requestId } as any);
+      }
+
       let json: any = null;
       if (contentType.includes("application/json")) {
         json = await res.json();
@@ -2172,6 +2193,11 @@ export async function apiFetch<T = unknown>(
       });
 
       const contentType = res.headers.get("content-type") || "";
+      if (isTransientProxyError(res, contentType, method, options)) {
+        await new Promise((resolve) => setTimeout(resolve, 250));
+        return apiFetch<T>(endpoint, { ...options, _isRetry: true, _requestId: requestId } as any);
+      }
+
       let json: any = null;
       if (contentType.includes("application/json")) {
         json = await res.json();
@@ -2365,6 +2391,11 @@ export async function apiFetch<T = unknown>(
       });
 
       const contentType = res.headers.get("content-type") || "";
+      if (isTransientProxyError(res, contentType, method, options)) {
+        await new Promise((resolve) => setTimeout(resolve, 250));
+        return apiFetch<T>(endpoint, { ...options, _isRetry: true, _requestId: requestId } as any);
+      }
+
       let json: any = null;
       if (contentType.includes("application/json")) {
         json = await res.json();

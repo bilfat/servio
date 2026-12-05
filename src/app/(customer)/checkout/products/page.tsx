@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useMemo, Suspense } from "react";
+import React, { useState, useEffect, useMemo, Suspense } from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import {
@@ -33,46 +33,92 @@ import { useProductCheckout } from "@/features/checkout/useProductCheckout";
 import { formatRupiah } from "@/components/data-display/PriceBreakdown";
 import { Toast } from "@/components/feedback/Toast";
 import { profileApi } from "@/lib/servioApi";
+import { financeServiceApi, ActivePaymentChannel } from "@/lib/financeServiceApi";
 
-const CHECKOUT_PAYMENT_METHODS = [
+interface CheckoutPaymentOption {
+  id: string;
+  name: string;
+  backendMethod: string;
+  description: string;
+  badge: string;
+  feeType: "FIXED" | "PERCENTAGE" | string;
+  feeFixedIdr: number;
+  feePercentage: number;
+  estimatedFeeIdr: number;
+  icon: typeof QrCode;
+}
+
+const DEFAULT_CHECKOUT_PAYMENT_METHODS: CheckoutPaymentOption[] = [
   {
     id: "qris",
-    name: "QRIS Instant (Semua Bank & e-Wallet)",
+    name: "QRIS Servio (Semua Bank & e-Wallet)",
     backendMethod: "QRIS",
-    description: "BCA, GoPay, OVO, DANA, ShopeePay, LinkAja. Otomatis terverifikasi.",
-    badge: "Paling Populer",
+    description: "Scan dari GoPay, OVO, DANA, ShopeePay, LinkAja, atau Mobile Banking.",
+    badge: "0,78%",
+    feeType: "PERCENTAGE",
+    feeFixedIdr: 0,
+    feePercentage: 0.78,
+    estimatedFeeIdr: 0,
     icon: QrCode,
   },
   {
     id: "va_bca",
-    name: "BCA Virtual Account",
-    backendMethod: "MOCK_VA_BCA",
-    description: "Bayar via m-BCA, KlikBCA, atau ATM BCA tanpa konfirmasi manual.",
-    badge: "Otomatis",
+    name: "Virtual Account BCA",
+    backendMethod: "VA_BCA",
+    description: "Bayar via m-BCA, myBCA, KlikBCA, atau ATM BCA.",
+    badge: "Rp 4.440",
+    feeType: "FIXED",
+    feeFixedIdr: 4440,
+    feePercentage: 0,
+    estimatedFeeIdr: 4440,
     icon: Bank,
   },
   {
     id: "va_mandiri",
-    name: "Mandiri Virtual Account",
-    backendMethod: "MOCK_VA_MANDIRI",
-    description: "Bayar via Livin' by Mandiri, ATM, atau Internet Banking Mandiri.",
-    badge: "Otomatis",
+    name: "Mandiri Bill Payment",
+    backendMethod: "VA_MANDIRI",
+    description: "Gunakan Kode Perusahaan & Kode Bayar di Livin' by Mandiri atau ATM.",
+    badge: "Rp 4.440",
+    feeType: "FIXED",
+    feeFixedIdr: 4440,
+    feePercentage: 0,
+    estimatedFeeIdr: 4440,
     icon: Bank,
   },
   {
     id: "va_bri",
-    name: "BRI Virtual Account (BRIVA)",
-    backendMethod: "MOCK_VA_BRI",
-    description: "Bayar via aplikasi BRImo, Internet Banking, atau ATM BRI.",
-    badge: "Otomatis",
+    name: "Virtual Account BRI (BRIVA)",
+    backendMethod: "VA_BRI",
+    description: "Bayar melalui BRImo, Internet Banking, atau ATM BRI.",
+    badge: "Rp 4.440",
+    feeType: "FIXED",
+    feeFixedIdr: 4440,
+    feePercentage: 0,
+    estimatedFeeIdr: 4440,
     icon: Bank,
   },
   {
     id: "va_bni",
-    name: "BNI Virtual Account",
-    backendMethod: "MOCK_VA_BNI",
+    name: "Virtual Account BNI",
+    backendMethod: "VA_BNI",
     description: "Bayar via BNI Mobile Banking, ATM, atau Internet Banking.",
-    badge: "Otomatis",
+    badge: "Rp 4.440",
+    feeType: "FIXED",
+    feeFixedIdr: 4440,
+    feePercentage: 0,
+    estimatedFeeIdr: 4440,
+    icon: Bank,
+  },
+  {
+    id: "va_permata",
+    name: "Virtual Account Permata",
+    backendMethod: "VA_PERMATA",
+    description: "Mendukung PermataMobile X maupun transfer Virtual Account antar bank.",
+    badge: "Rp 4.440",
+    feeType: "FIXED",
+    feeFixedIdr: 4440,
+    feePercentage: 0,
+    estimatedFeeIdr: 4440,
     icon: Bank,
   },
 ];
@@ -188,13 +234,77 @@ function ProductCheckoutContent() {
 
   const [selectedPaymentMethodId, setSelectedPaymentMethodId] = useState<string | null>(null);
   const [isPaymentDropdownOpen, setIsPaymentDropdownOpen] = useState(false);
+  const [liveChannels, setLiveChannels] = useState<ActivePaymentChannel[] | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    financeServiceApi.customer
+      .getActiveChannels(grandTotal > 0 ? grandTotal : undefined)
+      .then((res) => {
+        if (!cancelled && res.data?.channels && Array.isArray(res.data.channels) && res.data.channels.length > 0) {
+          setLiveChannels(res.data.channels);
+        }
+      })
+      .catch(() => {
+        // Fallback smoothly to default channels
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [grandTotal]);
+
+  const paymentOptions = useMemo<CheckoutPaymentOption[]>(() => {
+    if (liveChannels && liveChannels.length > 0) {
+      return liveChannels.map((ch) => {
+        const feeBadge =
+          ch.fee_type === "PERCENTAGE"
+            ? ch.estimated_fee_idr > 0
+              ? `${formatRupiah(ch.estimated_fee_idr)} (${ch.fee_percentage}%)`
+              : `${ch.fee_percentage}%`
+            : formatRupiah(ch.fee_fixed_idr);
+
+        const computedFee =
+          ch.estimated_fee_idr > 0
+            ? ch.estimated_fee_idr
+            : ch.fee_type === "PERCENTAGE"
+            ? Math.round((grandTotal * ch.fee_percentage) / 100)
+            : ch.fee_fixed_idr;
+
+        return {
+          id: ch.code.toLowerCase(),
+          name: ch.display_title || ch.name,
+          backendMethod: ch.code,
+          description: ch.subtitle || "Terverifikasi otomatis melalui Sistem Pembayaran Servio.",
+          badge: computedFee > 0 ? `Biaya ${feeBadge}` : "Gratis Biaya",
+          feeType: ch.fee_type,
+          feeFixedIdr: ch.fee_fixed_idr,
+          feePercentage: ch.fee_percentage,
+          estimatedFeeIdr: computedFee,
+          icon: ch.category === "QRIS" ? QrCode : Bank,
+        };
+      });
+    }
+
+    return DEFAULT_CHECKOUT_PAYMENT_METHODS.map((pm) => {
+      const fee =
+        pm.feeType === "PERCENTAGE"
+          ? Math.round((grandTotal * pm.feePercentage) / 100)
+          : pm.feeFixedIdr;
+      return {
+        ...pm,
+        estimatedFeeIdr: fee,
+        badge: fee > 0 ? `Biaya ${formatRupiah(fee)}` : pm.badge,
+      };
+    });
+  }, [liveChannels, grandTotal]);
 
   const selectedPaymentMethod = useMemo(() => {
     if (!selectedPaymentMethodId) return null;
-    return (
-      CHECKOUT_PAYMENT_METHODS.find((p) => p.id === selectedPaymentMethodId) || null
-    );
-  }, [selectedPaymentMethodId]);
+    return paymentOptions.find((p) => p.id === selectedPaymentMethodId) || null;
+  }, [selectedPaymentMethodId, paymentOptions]);
+
+  const selectedMethodFeeIdr = selectedPaymentMethod?.estimatedFeeIdr ?? 0;
+  const totalWithMethodFee = grandTotal + selectedMethodFeeIdr;
 
   const handleCreateOrder = async () => {
     if (!selectedPaymentMethod) {
@@ -272,7 +382,7 @@ function ProductCheckoutContent() {
           </div>
           <div className="flex items-center gap-2 text-xs text-slate-500 font-medium bg-slate-100 px-3 py-1.5 rounded-full">
             <Lock size={14} className="text-[#0F4C81]" />
-            <span>Integrasi Finance 06</span>
+            <span>Sistem Pembayaran Servio</span>
           </div>
         </div>
       </div>
@@ -673,8 +783,10 @@ function ProductCheckoutContent() {
                         <ShieldCheck size={14} className="text-[#0F4C81]" weight="duotone" />
                         <span>Biaya Transaksi &amp; Layanan</span>
                       </span>
-                      <span className="font-bold text-slate-900">
-                        {customerAppFee === 0 ? "Bebas Biaya" : formatRupiah(customerAppFee + taxAmount)}
+                      <span className="font-bold text-slate-900 tabular-nums">
+                        {customerAppFee + taxAmount + selectedMethodFeeIdr === 0
+                          ? "Bebas Biaya"
+                          : formatRupiah(customerAppFee + taxAmount + selectedMethodFeeIdr)}
                       </span>
                     </div>
 
@@ -688,7 +800,7 @@ function ProductCheckoutContent() {
                             {activeFeePolicy?.description || (activeFeePolicy?.version_no ? `Aturan Kebijakan Platform (v${activeFeePolicy.version_no})` : "Ketentuan Tarif Platform")}
                           </span>
                         </div>
-                        <span className="font-semibold text-slate-800 shrink-0">
+                        <span className="font-semibold text-slate-800 shrink-0 tabular-nums">
                           {customerAppFee === 0 ? (
                             <span className="text-emerald-600 font-bold">Bebas Biaya</span>
                           ) : (
@@ -696,10 +808,31 @@ function ProductCheckoutContent() {
                           )}
                         </span>
                       </div>
+                      {selectedPaymentMethod && (
+                        <div className="flex items-center justify-between text-slate-600 pt-1 border-t border-slate-100">
+                          <div className="min-w-0 pr-2">
+                            <span className="font-semibold text-slate-800 block truncate">
+                              Biaya Metode ({selectedPaymentMethod.name})
+                            </span>
+                            <span className="text-[10px] text-slate-400 block truncate">
+                              {selectedPaymentMethod.feeType === "PERCENTAGE"
+                                ? `Tarif kanal ${selectedPaymentMethod.feePercentage}% dibebankan sesuai pilihan`
+                                : "Tarif tetap per transaksi antarbank"}
+                            </span>
+                          </div>
+                          <span className="font-semibold text-slate-800 shrink-0 tabular-nums">
+                            {selectedMethodFeeIdr === 0 ? (
+                              <span className="text-emerald-600 font-bold">Gratis</span>
+                            ) : (
+                              formatRupiah(selectedMethodFeeIdr)
+                            )}
+                          </span>
+                        </div>
+                      )}
                       {taxAmount > 0 && (
                         <div className="flex items-center justify-between text-slate-600 pt-1 border-t border-slate-100">
                           <span>Pajak Transaksi (PPN)</span>
-                          <span className="font-semibold text-slate-800">{formatRupiah(taxAmount)}</span>
+                          <span className="font-semibold text-slate-800 tabular-nums">{formatRupiah(taxAmount)}</span>
                         </div>
                       )}
                     </div>
@@ -713,10 +846,14 @@ function ProductCheckoutContent() {
                     <div className="flex items-center justify-between">
                       <div>
                         <span className="text-xs font-bold text-slate-900 block">Total Tagihan</span>
-                        <span className="text-[10px] text-slate-400">Termasuk ongkir &amp; biaya layanan platform</span>
+                        <span className="text-[10px] text-slate-400">
+                          {selectedPaymentMethod
+                            ? "Termasuk ongkir, layanan platform & biaya metode"
+                            : "Termasuk ongkir & biaya layanan platform"}
+                        </span>
                       </div>
-                      <span className="text-xl sm:text-2xl font-bold font-display text-[#0F4C81]">
-                        {formatRupiah(grandTotal)}
+                      <span className="text-xl sm:text-2xl font-bold font-display text-[#0F4C81] tabular-nums">
+                        {formatRupiah(totalWithMethodFee)}
                       </span>
                     </div>
                   </div>
@@ -797,7 +934,7 @@ function ProductCheckoutContent() {
                     {/* DROPDOWN MENU OPTIONS LIST (Matching 2nd Photo Style) */}
                     {isPaymentDropdownOpen && (
                       <div className="space-y-2 pt-1 border-t border-slate-100 max-h-80 overflow-y-auto pr-0.5">
-                        {CHECKOUT_PAYMENT_METHODS.map((pm) => {
+                        {paymentOptions.map((pm) => {
                           const isSelected = selectedPaymentMethodId === pm.id;
                           const IconComponent = pm.icon;
                           return (
@@ -873,7 +1010,7 @@ function ProductCheckoutContent() {
                     ) : (
                       <>
                         <ShieldCheck size={18} weight="bold" />
-                        <span>Lanjut ke Pembayaran ({formatRupiah(grandTotal)})</span>
+                        <span className="tabular-nums">Lanjut ke Pembayaran ({formatRupiah(totalWithMethodFee)})</span>
                       </>
                     )}
                   </button>

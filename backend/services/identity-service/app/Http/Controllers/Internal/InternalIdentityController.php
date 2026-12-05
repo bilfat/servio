@@ -319,4 +319,87 @@ class InternalIdentityController extends Controller
             'is_default' => (bool) $address->is_default,
         ], 'IDENTITY_USER_ADDRESS_LOADED', 200);
     }
+
+    /**
+     * I07: Get User Contact Details (Machine-to-Machine)
+     */
+    public function getUserContact(Request $request, string $userId)
+    {
+        $user = User::with('profile')->find($userId);
+        if (!$user) {
+            return ApiResponse::error('IDENTITY_RESOURCE_NOT_FOUND', 'Pengguna tidak ditemukan.', 404);
+        }
+
+        return ApiResponse::success([
+            'user_id' => (string) $user->id,
+            'full_name' => $user->profile?->display_name ?? $user->profile?->legal_name ?? $user->name ?? 'Pelanggan Servio',
+            'email' => $user->email,
+            'phone' => $user->phone ?? null,
+        ], 'IDENTITY_USER_CONTACT_LOADED', 200);
+    }
+
+    /**
+     * I08: Send Servio Payment Receipt Email via Brevo API
+     */
+    public function sendPaymentReceiptEmail(Request $request)
+    {
+        $validated = $request->validate([
+            'user_id' => ['nullable', 'string', 'max:64'],
+            'email' => ['nullable', 'email', 'max:255'],
+            'recipient_name' => ['nullable', 'string', 'max:150'],
+            'receipt_number' => ['required', 'string', 'max:64'],
+            'checkout_group_id' => ['nullable', 'string', 'max:100'],
+            'provider_reference' => ['nullable', 'string', 'max:100'],
+            'channel_code' => ['nullable', 'string', 'max:64'],
+            'channel_name' => ['nullable', 'string', 'max:120'],
+            'paid_at_label' => ['nullable', 'string', 'max:100'],
+            'subtotal_idr' => ['nullable', 'integer', 'min:0'],
+            'shipping_total_idr' => ['nullable', 'integer', 'min:0'],
+            'customer_application_fee_idr' => ['nullable', 'integer', 'min:0'],
+            'payment_method_fee_idr' => ['nullable', 'integer', 'min:0'],
+            'discount_idr' => ['nullable', 'integer', 'min:0'],
+            'total_paid_idr' => ['required', 'integer', 'min:0'],
+        ]);
+
+        $email = $validated['email'] ?? null;
+        $name = $validated['recipient_name'] ?? '';
+
+        if ((empty($email) || $name === '') && !empty($validated['user_id'])) {
+            $user = User::with('profile')->find($validated['user_id']);
+            if ($user) {
+                $email = $email ?: $user->email;
+                $name = $name !== '' ? $name : ($user->profile?->display_name ?? $user->profile?->legal_name ?? $user->name ?? 'Pelanggan Servio');
+            }
+        }
+
+        if (empty($email)) {
+            return ApiResponse::error(
+                'IDENTITY_EMAIL_REQUIRED',
+                'Alamat email penerima tidak tersedia untuk pengiriman struk pembayaran.',
+                422
+            );
+        }
+
+        $result = \App\Services\BrevoService::sendPaymentReceiptEmail(
+            recipientEmail: $email,
+            recipientName: $name !== '' ? $name : 'Pelanggan Servio',
+            receiptData: $validated
+        );
+
+        if (!($result['success'] ?? false)) {
+            return ApiResponse::error(
+                'IDENTITY_EMAIL_DELIVERY_FAILED',
+                'Gagal mengirim struk pembayaran ke email penerima.',
+                502,
+                ['delivery' => $result]
+            );
+        }
+
+        return ApiResponse::success([
+            'sent' => true,
+            'email' => $email,
+            'message_id' => $result['message_id'] ?? null,
+            'state' => $result['state'] ?? 'SENT',
+        ], 'IDENTITY_PAYMENT_RECEIPT_SENT', 200);
+    }
 }

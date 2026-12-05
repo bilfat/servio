@@ -449,4 +449,198 @@ HTML;
 </html>
 HTML;
     }
+
+    /**
+     * Kirim struk bukti pembayaran resmi beridentitas SERVIO via Brevo API.
+     */
+    public static function sendPaymentReceiptEmail(
+        string $recipientEmail,
+        string $recipientName,
+        array $receiptData
+    ): array {
+        $apiKey = config('services.brevo.api_key', env('BREVO_API_KEY'));
+        $senderEmail = config('services.brevo.sender_email', env('BREVO_SENDER_EMAIL', 'nabilalfatih34@gmail.com'));
+        $senderName = config('services.brevo.sender_name', env('BREVO_SENDER_NAME', 'Servio Service'));
+
+        if (empty($apiKey) || (app()->environment('testing') && !config('services.brevo.test_force_http', false))) {
+            Log::info("Brevo adapter [TESTING/SIMULATED]: Payment receipt email queued for {$recipientEmail}", [
+                'receipt_number' => $receiptData['receipt_number'] ?? null,
+            ]);
+            return [
+                'success' => true,
+                'message_id' => 'simulated_receipt_' . uniqid(),
+                'state' => 'SIMULATED_SENT',
+            ];
+        }
+
+        $receiptNo = (string) ($receiptData['receipt_number'] ?? 'RCP-SERVIO');
+        $subject = "[SERVIO] Struk Pembayaran Lunas — {$receiptNo}";
+        $htmlContent = self::renderPaymentReceiptTemplate($recipientName, $receiptData);
+
+        try {
+            $response = Http::withHeaders([
+                'api-key' => $apiKey,
+                'Content-Type' => 'application/json',
+                'Accept' => 'application/json',
+            ])->timeout(8)->post('https://api.brevo.com/v3/smtp/email', [
+                'sender' => [
+                    'name' => $senderName,
+                    'email' => $senderEmail,
+                ],
+                'to' => [
+                    [
+                        'email' => $recipientEmail,
+                        'name' => $recipientName !== '' ? $recipientName : $recipientEmail,
+                    ],
+                ],
+                'subject' => $subject,
+                'htmlContent' => $htmlContent,
+            ]);
+
+            if ($response->successful()) {
+                $data = $response->json();
+                Log::info("Brevo API delivery success: Payment receipt {$receiptNo} sent to {$recipientEmail}");
+                return [
+                    'success' => true,
+                    'message_id' => $data['messageId'] ?? ('brevo_receipt_' . uniqid()),
+                    'state' => 'SENT',
+                ];
+            }
+
+            Log::warning('Brevo payment receipt API failure: ' . $response->body());
+            return [
+                'success' => false,
+                'message_id' => null,
+                'state' => 'DELIVERY_FAILED',
+                'error' => $response->body(),
+            ];
+        } catch (\Throwable $e) {
+            Log::error('Brevo payment receipt API exception: ' . $e->getMessage());
+            return [
+                'success' => false,
+                'message_id' => null,
+                'state' => 'DELIVERY_FAILED',
+                'error' => $e->getMessage(),
+            ];
+        }
+    }
+
+    private static function renderPaymentReceiptTemplate(string $recipientName, array $receipt): string
+    {
+        $fmtIdr = fn ($val): string => 'Rp ' . number_format((int) $val, 0, ',', '.');
+        $safeName = htmlspecialchars($recipientName !== '' ? $recipientName : 'Pelanggan Servio', ENT_QUOTES, 'UTF-8');
+        $safeReceiptNo = htmlspecialchars((string) ($receipt['receipt_number'] ?? '-'), ENT_QUOTES, 'UTF-8');
+        $safeCheckoutId = htmlspecialchars((string) ($receipt['checkout_group_id'] ?? '-'), ENT_QUOTES, 'UTF-8');
+        $safeReference = htmlspecialchars((string) ($receipt['provider_reference'] ?? '-'), ENT_QUOTES, 'UTF-8');
+        $safeChannel = htmlspecialchars((string) ($receipt['channel_name'] ?? $receipt['channel_code'] ?? 'Transfer'), ENT_QUOTES, 'UTF-8');
+        $safePaidAt = htmlspecialchars((string) ($receipt['paid_at_label'] ?? '-'), ENT_QUOTES, 'UTF-8');
+
+        $subtotal = $fmtIdr($receipt['subtotal_idr'] ?? 0);
+        $shipping = $fmtIdr($receipt['shipping_total_idr'] ?? 0);
+        $appFee = $fmtIdr($receipt['customer_application_fee_idr'] ?? 0);
+        $methodFee = $fmtIdr($receipt['payment_method_fee_idr'] ?? 0);
+        $discount = (int) ($receipt['discount_idr'] ?? 0);
+        $discountRow = $discount > 0
+            ? '<tr><td style="padding: 8px 0; color: #94a3b8;">Potongan Promo</td><td align="right" style="padding: 8px 0; color: #34d399; font-weight: 600;">-' . $fmtIdr($discount) . '</td></tr>'
+            : '';
+        $shippingRow = ((int) ($receipt['shipping_total_idr'] ?? 0)) > 0
+            ? '<tr><td style="padding: 8px 0; color: #94a3b8;">Biaya Pengiriman</td><td align="right" style="padding: 8px 0; color: #e2e8f0; font-weight: 600;">' . $shipping . '</td></tr>'
+            : '';
+        $totalPaid = $fmtIdr($receipt['total_paid_idr'] ?? 0);
+
+        return <<<HTML
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Struk Pembayaran SERVIO</title>
+</head>
+<body style="margin: 0; padding: 0; background-color: #0b1120; font-family: 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; color: #f8fafc;">
+  <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background-color: #0b1120; padding: 32px 16px;">
+    <tr>
+      <td align="center">
+        <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width: 580px; background-color: #111827; border: 1px solid #1e293b; border-radius: 16px; overflow: hidden;">
+          <tr>
+            <td style="background: linear-gradient(135deg, #0284c7 0%, #0369a1 100%); padding: 24px 32px;">
+              <table role="presentation" width="100%" cellpadding="0" cellspacing="0">
+                <tr>
+                  <td>
+                    <span style="font-size: 20px; font-weight: 800; letter-spacing: 0.08em; color: #ffffff;">SERVIO</span>
+                    <div style="font-size: 11px; color: #bae6fd; margin-top: 2px;">STRUK PEMBAYARAN RESMI</div>
+                  </td>
+                  <td align="right">
+                    <span style="display: inline-block; background-color: #10b981; color: #052e16; font-size: 11px; font-weight: 800; padding: 5px 12px; border-radius: 9999px;">LUNAS / PAID</span>
+                  </td>
+                </tr>
+              </table>
+            </td>
+          </tr>
+          <tr>
+            <td style="padding: 28px 32px;">
+              <p style="font-size: 15px; line-height: 1.6; color: #e2e8f0; margin: 0 0 18px 0;">
+                Halo <strong>{$safeName}</strong>, pembayaran Anda pada platform Servio telah berhasil dikonfirmasi.
+              </p>
+              <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background-color: #0f172a; border: 1px solid #1e293b; border-radius: 12px; margin-bottom: 20px;">
+                <tr>
+                  <td style="padding: 16px 20px; font-size: 13px;">
+                    <table role="presentation" width="100%" cellpadding="0" cellspacing="0">
+                      <tr>
+                        <td style="padding: 6px 0; color: #94a3b8;">No. Struk</td>
+                        <td align="right" style="padding: 6px 0; color: #f8fafc; font-weight: 700;">{$safeReceiptNo}</td>
+                      </tr>
+                      <tr>
+                        <td style="padding: 6px 0; color: #94a3b8;">Referensi Transaksi</td>
+                        <td align="right" style="padding: 6px 0; color: #cbd5e1; font-family: monospace;">{$safeReference}</td>
+                      </tr>
+                      <tr>
+                        <td style="padding: 6px 0; color: #94a3b8;">ID Checkout</td>
+                        <td align="right" style="padding: 6px 0; color: #cbd5e1;">{$safeCheckoutId}</td>
+                      </tr>
+                      <tr>
+                        <td style="padding: 6px 0; color: #94a3b8;">Metode Pembayaran</td>
+                        <td align="right" style="padding: 6px 0; color: #38bdf8; font-weight: 600;">{$safeChannel}</td>
+                      </tr>
+                      <tr>
+                        <td style="padding: 6px 0; color: #94a3b8;">Waktu Lunas</td>
+                        <td align="right" style="padding: 6px 0; color: #cbd5e1;">{$safePaidAt}</td>
+                      </tr>
+                    </table>
+                  </td>
+                </tr>
+              </table>
+              <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="font-size: 13px; border-top: 1px solid #1e293b; border-bottom: 1px solid #1e293b; padding: 12px 0; margin-bottom: 20px;">
+                <tr>
+                  <td style="padding: 8px 0; color: #94a3b8;">Subtotal Tagihan</td>
+                  <td align="right" style="padding: 8px 0; color: #e2e8f0; font-weight: 600;">{$subtotal}</td>
+                </tr>
+                {$shippingRow}
+                <tr>
+                  <td style="padding: 8px 0; color: #94a3b8;">Biaya Layanan Platform</td>
+                  <td align="right" style="padding: 8px 0; color: #e2e8f0; font-weight: 600;">{$appFee}</td>
+                </tr>
+                <tr>
+                  <td style="padding: 8px 0; color: #94a3b8;">Biaya Metode Pembayaran</td>
+                  <td align="right" style="padding: 8px 0; color: #e2e8f0; font-weight: 600;">{$methodFee}</td>
+                </tr>
+                {$discountRow}
+                <tr>
+                  <td style="padding: 12px 0 4px 0; font-size: 15px; font-weight: 800; color: #ffffff;">Total Dibayar</td>
+                  <td align="right" style="padding: 12px 0 4px 0; font-size: 17px; font-weight: 800; color: #38bdf8;">{$totalPaid}</td>
+                </tr>
+              </table>
+              <div style="font-size: 11px; color: #64748b; text-align: center;">
+                Simpan email ini sebagai bukti pembayaran resmi transaksi Anda di Servio.<br/>
+                &copy; 2026 PT SERVIO Solusi Digital. Email dikirim otomatis oleh sistem Servio.
+              </div>
+            </td>
+          </tr>
+        </table>
+      </td>
+    </tr>
+  </table>
+</body>
+</html>
+HTML;
+    }
 }

@@ -115,5 +115,22 @@ class FakeFinanceServiceClient implements FinanceServiceClientInterface
             'released_count' => 1,
         ];
     }
+
+    public function switchCheckoutPaymentIntent(string $checkoutGroupId, string $method): array
+    {
+        return [
+            'payment_id' => 'PAY-' . Str::ulid(),
+            'checkout_group_id' => $checkoutGroupId,
+            'channel_code' => $method,
+            'amount_idr' => 100000,
+            'base_amount_idr' => 100000,
+            'gateway_fee_idr' => 0,
+            'expires_at' => now()->addHours(6)->toIso8601String(),
+            'payment_instruction' => [
+                'type' => str_contains(strtoupper($method), 'VA') ? 'SERVIO_VA' : 'SERVIO_QRIS',
+                'va_number' => '8800112345678',
+            ],
+        ];
+    }
 }
 

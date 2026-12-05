@@ -1,6 +1,7 @@
 "use client";
 
 import React, { createContext, useContext, useState, useMemo, useCallback } from "react";
+import { usePathname } from "next/navigation";
 import { useActiveRole } from "@/context/RoleContext";
 import {
   SPayOwnerType,
@@ -41,6 +42,7 @@ export function SPayProvider({
   forcedOrgId?: string;
 }) {
   const { activeRole, user, isLoadingAuth, isAuthenticated, isPublicGuest } = useActiveRole();
+  const pathname = usePathname() || "";
 
   // Determine owner type based on explicit prop or active role context
   const resolvedOwnerType: SPayOwnerType = useMemo(() => {
@@ -81,11 +83,33 @@ export function SPayProvider({
     // Only attempt to sync after authentication state is settled and session is authenticated
     if (isLoadingAuth || isPublicGuest || !isAuthenticated) return;
 
+    const currentPath = pathname || (typeof window !== "undefined" ? window.location.pathname : "");
+    const isNonSpayBackofficeRoute =
+      currentPath.startsWith("/dev") ||
+      currentPath.startsWith("/admin") ||
+      currentPath.startsWith("/ceo") ||
+      currentPath.startsWith("/finance") ||
+      currentPath.startsWith("/worker") ||
+      currentPath.startsWith("/auth") ||
+      currentPath.startsWith("/login") ||
+      currentPath.startsWith("/register");
+
+    if (isNonSpayBackofficeRoute) return;
+
+    const shouldEnableBackgroundPolling =
+      currentPath.includes("/spay") ||
+      currentPath.includes("/dashboard") ||
+      currentPath.includes("/settlement") ||
+      currentPath.includes("/checkout") ||
+      currentPath.includes("/payments") ||
+      currentPath.includes("/orders");
+
     let isMounted = true;
     const syncSpayBalance = () => {
       if (!isMounted) return;
+      const livePath = typeof window !== "undefined" ? window.location.pathname : currentPath;
 
-      if (resolvedOwnerType === "MERCHANT" && activeRole === "MERCHANT") {
+      if (resolvedOwnerType === "MERCHANT" && activeRole === "MERCHANT" && !livePath.startsWith("/provider")) {
         const canonicalOrgId =
           currentOrgId && currentOrgId.includes("-") && currentOrgId.length > 20
             ? currentOrgId
@@ -120,12 +144,15 @@ export function SPayProvider({
             });
           })
           .catch((err) => {
-            console.warn("SPayProvider: failed to sync merchant live balance:", err);
+            if (err?.status !== 401 && err?.status !== 403 && err?.status < 500) {
+              console.debug("SPayProvider merchant sync skipped:", err?.message || err);
+            }
           });
       } else if (
-        resolvedOwnerType === "SERVICE_PROVIDER" ||
-        activeRole === "SERVICE_PROVIDER" ||
-        (activeRole as string) === "PROVIDER"
+        (resolvedOwnerType === "SERVICE_PROVIDER" ||
+          activeRole === "SERVICE_PROVIDER" ||
+          (activeRole as string) === "PROVIDER") &&
+        !livePath.startsWith("/merchant")
       ) {
         const canonicalOrgId =
           currentOrgId && currentOrgId.includes("-") && currentOrgId.length > 20
@@ -161,9 +188,16 @@ export function SPayProvider({
             });
           })
           .catch((err) => {
-            console.warn("SPayProvider: failed to sync provider live balance:", err);
+            if (err?.status !== 401 && err?.status !== 403 && err?.status < 500) {
+              console.debug("SPayProvider provider sync skipped:", err?.message || err);
+            }
           });
-      } else if (resolvedOwnerType === "CUSTOMER" && activeRole === "CUSTOMER") {
+      } else if (
+        resolvedOwnerType === "CUSTOMER" &&
+        activeRole === "CUSTOMER" &&
+        !livePath.startsWith("/provider") &&
+        !livePath.startsWith("/merchant")
+      ) {
         financeServiceApi.customer
           .getSpay()
           .then((res) => {
@@ -184,23 +218,31 @@ export function SPayProvider({
             });
           })
           .catch((err) => {
-            console.warn("SPayProvider: failed to sync customer live balance:", err);
+            if (err?.status !== 401 && err?.status !== 403 && err?.status < 500) {
+              console.debug("SPayProvider customer sync skipped:", err?.message || err);
+            }
           });
       }
     };
 
     syncSpayBalance();
 
+    if (!shouldEnableBackgroundPolling) {
+      return () => {
+        isMounted = false;
+      };
+    }
+
     const intervalId = setInterval(() => {
       if (typeof document !== "undefined" && document.hidden) return;
       syncSpayBalance();
-    }, 5000);
+    }, 30000);
 
     return () => {
       isMounted = false;
       clearInterval(intervalId);
     };
-  }, [resolvedOwnerType, activeRole, currentOrgId, isLoadingAuth, isAuthenticated, isPublicGuest]);
+  }, [resolvedOwnerType, activeRole, currentOrgId, isLoadingAuth, isAuthenticated, isPublicGuest, pathname]);
 
   // Balance Visibility State
   const [isBalanceVisible, setIsBalanceVisible] = useState<boolean>(true);

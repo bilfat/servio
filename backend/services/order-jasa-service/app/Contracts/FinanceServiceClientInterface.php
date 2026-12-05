@@ -95,5 +95,10 @@ interface FinanceServiceClientInterface
      * Release matured held fund for a specific merchant order ID in Finance 06.
      */
     public function releaseHeldFundByOrder(string $merchantOrderId): bool;
+
+    /**
+     * Switch/re-issue an active pending Payment Intent on an existing Finance checkout group.
+     */
+    public function switchCheckoutPaymentIntent(string $checkoutGroupId, string $method): array;
 }
 

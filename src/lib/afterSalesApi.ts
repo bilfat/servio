@@ -60,13 +60,18 @@ export interface OrderWarrantyEntitlement {
   source_order_id: string;
   merchant_order_id?: string | null;
   source_merchant_order_id?: string | null;
+  order_number?: string | null;
   order_item_key?: string | null;
   source_item_id?: string | null;
   catalog_ref?: string | null;
   product_id?: string | null;
   service_id?: string | null;
+  customer_name?: string | null;
   owner_org_id: string;
   owner_org_type: "MERCHANT" | "PROVIDER";
+  organization_name?: string | null;
+  item_title?: string | null;
+  item_image_url?: string | null;
   warranty_option_id?: string | null;
   warranty_option_version_id?: string | null;
   snapshot_name?: string;
@@ -74,11 +79,24 @@ export interface OrderWarrantyEntitlement {
   snapshot_coverage?: string;
   snapshot_exclusion?: string | null;
   quantity?: number;
+  claimed_quantity?: number;
+  remaining_quantity?: number;
+  is_active?: boolean;
+  remaining_days?: number;
+  has_active_case?: boolean;
+  active_case_id?: string | null;
+  active_case_status?: string | null;
+  latest_case?: {
+    id: string;
+    case_number: string;
+    main_status: string;
+    created_at?: string | null;
+  } | null;
   ordered_at?: string | null;
   source_completed_at?: string | null;
   starts_at: string;
   expires_at: string;
-  status: "PENDING_START" | "ACTIVE" | "EXPIRED" | "CLAIMED" | "VOID";
+  status: "PENDING_START" | "ACTIVE" | "EXPIRED" | "CLAIMED" | "CLAIM_LOCKED" | "CONSUMED" | "CANCELLED" | "VOID";
   terms_snapshot?: {
     name?: string;
     duration_days?: number;
@@ -828,6 +846,26 @@ export const afterSalesApi = {
       });
       if (res.success && res.data) {
         res.data = normalizeWarrantyOptionDto(res.data);
+      }
+      return res;
+    },
+
+    // Order Warranties (linked from completed orders)
+    async getWarranties(params?: {
+      state?: "active" | "expired" | "claimed";
+      search?: string;
+      per_page?: number;
+      page?: number;
+    }) {
+      const q = new URLSearchParams();
+      if (params?.state) q.set("state", params.state);
+      if (params?.search) q.set("search", params.search);
+      if (params?.per_page) q.set("per_page", String(params.per_page));
+      if (params?.page) q.set("page", String(params.page));
+      const qs = q.toString() ? `?${q.toString()}` : "";
+      const res = await apiFetch<OrderWarrantyEntitlement[]>(`/after-sales/business/warranties${qs}`);
+      if (res.success && Array.isArray(res.data)) {
+        res.data = res.data.map(normalizeWarrantyEntitlementDto);
       }
       return res;
     },

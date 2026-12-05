@@ -94,12 +94,12 @@ class BookingService
 
         $rawPaymentMethod = strtoupper((string) ($payload['payment_method'] ?? 'QRIS'));
         $financeMethod = match ($rawPaymentMethod) {
-            'BCA_VA', 'MOCK_VA_BCA' => 'MOCK_VA_BCA',
-            'BRI_VA', 'MOCK_VA_BRI' => 'MOCK_VA_BRI',
-            'BNI_VA', 'MOCK_VA_BNI' => 'MOCK_VA_BNI',
-            'MANDIRI_VA', 'MOCK_VA_MANDIRI' => 'MOCK_VA_MANDIRI',
-            'PERMATA_VA', 'MOCK_VA_PERMATA' => 'MOCK_VA_PERMATA',
-            'VA', 'MOCK_VA' => 'MOCK_VA',
+            'VA_BCA', 'BCA_VA', 'MOCK_VA_BCA' => 'VA_BCA',
+            'VA_BRI', 'BRI_VA', 'MOCK_VA_BRI' => 'VA_BRI',
+            'VA_BNI', 'BNI_VA', 'MOCK_VA_BNI' => 'VA_BNI',
+            'VA_MANDIRI', 'MANDIRI_VA', 'MOCK_VA_MANDIRI' => 'VA_MANDIRI',
+            'VA_PERMATA', 'PERMATA_VA', 'MOCK_VA_PERMATA' => 'VA_PERMATA',
+            'VA', 'MOCK_VA' => 'VA',
             default => 'QRIS',
         };
 

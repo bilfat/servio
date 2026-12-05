@@ -106,16 +106,20 @@ export default function FinanceDashboardPage() {
   // Quick Time Filter (Visual context filter)
   const [timeFilter, setTimeFilter] = useState<"ALL" | "TODAY" | "7D" | "30D">("ALL");
 
-  const fetchFinanceDashboardData = async () => {
+  const isFetchingDashboardRef = React.useRef(false);
+
+  const fetchFinanceDashboardData = async (isBackground = false) => {
+    if (isFetchingDashboardRef.current) return;
+    isFetchingDashboardRef.current = true;
     try {
-      setError(null);
-      const [revRes, reconRes, payRes, refRes, polRes, wdrRes] = await Promise.all([
+      if (!isBackground) {
+        setError(null);
+      }
+      // Wave 1: critical top metrics + recent inflow payments (keeps HTTP pool free)
+      const [revRes, reconRes, payRes] = await Promise.all([
         financeApi.revenue.overview().catch(() => ({ data: null })),
         financeApi.ops.reconciliation().catch(() => ({ data: null })),
-        financeApi.ops.payments({ per_page: 50 }).catch(() => ({ data: { data: [] } })),
-        financeApi.ops.refunds({ per_page: 50 }).catch(() => ({ data: { data: [] } })),
-        financeApi.policies.list({ status: "ACTIVE" }).catch(() => ({ data: { items: [] } })),
-        financeApi.ops.withdrawals({ per_page: 50 }).catch(() => ({ data: { data: [] } })),
+        financeApi.ops.payments({ per_page: 15 }).catch(() => ({ data: { data: [] } })),
       ]);
 
       if (revRes && revRes.data) {
@@ -127,6 +131,17 @@ export default function FinanceDashboardPage() {
       if (payRes && payRes.data && Array.isArray(payRes.data.data)) {
         setRecentPayments(payRes.data.data);
       }
+
+      // Reveal dashboard & tabs immediately after Wave 1 without blocking on Tab 2 details
+      setLoading(false);
+
+      // Wave 2: refunds, policies, and withdrawals (smaller pages, non-blocking)
+      const [refRes, polRes, wdrRes] = await Promise.all([
+        financeApi.ops.refunds({ per_page: 15 }).catch(() => ({ data: { data: [] } })),
+        financeApi.policies.list({ status: "ACTIVE" }).catch(() => ({ data: { items: [] } })),
+        financeApi.ops.withdrawals({ per_page: 15 }).catch(() => ({ data: { data: [] } })),
+      ]);
+
       if (refRes && refRes.data && Array.isArray(refRes.data.data)) {
         setRecentRefunds(refRes.data.data);
       }
@@ -140,24 +155,25 @@ export default function FinanceDashboardPage() {
       console.error("Gagal memuat ringkasan finance ops:", err);
       setError(err instanceof Error ? err.message : "Gagal memuat data dari Finance Service.");
     } finally {
+      isFetchingDashboardRef.current = false;
       setLoading(false);
       setIsRefreshing(false);
     }
   };
 
   useEffect(() => {
-    fetchFinanceDashboardData();
+    fetchFinanceDashboardData(false);
     const interval = setInterval(() => {
       if (typeof document !== "undefined" && !document.hidden) {
-        fetchFinanceDashboardData();
+        fetchFinanceDashboardData(true);
       }
-    }, 4500);
+    }, 20000);
     return () => clearInterval(interval);
   }, []);
 
   const handleRefresh = () => {
     setIsRefreshing(true);
-    fetchFinanceDashboardData();
+    fetchFinanceDashboardData(false);
   };
 
   // =========================================================================
@@ -346,10 +362,11 @@ export default function FinanceDashboardPage() {
             <h4 className="font-bold">Kendala Koneksi Finance</h4>
             <p className="text-xs text-rose-800 mt-0.5">{error}</p>
           </div>
-          <button
-            onClick={fetchFinanceDashboardData}
-            className="text-xs font-bold px-3 py-1 bg-white border border-rose-300 rounded-xl hover:bg-rose-100"
-          >
+              <button
+                type="button"
+                onClick={() => fetchFinanceDashboardData(false)}
+                className="text-xs font-bold px-3 py-1 bg-white border border-rose-300 rounded-xl hover:bg-rose-100 cursor-pointer"
+              >
             Coba Lagi
           </button>
         </div>
@@ -369,7 +386,7 @@ export default function FinanceDashboardPage() {
 
               <span className="text-[11px] font-mono text-slate-500 flex items-center gap-1 bg-slate-50 px-2 py-0.5 rounded-full border border-slate-200">
                 <Clock size={13} className="text-primary" />
-                Sinkronisasi Langsung (4.5s)
+                Sinkronisasi Otomatis (20s)
               </span>
 
               <span className="text-[11px] font-bold text-indigo-700 bg-indigo-50 px-2.5 py-0.5 rounded-full border border-indigo-200">
@@ -523,8 +540,9 @@ export default function FinanceDashboardPage() {
         <div className="mt-6 pt-4 border-t border-slate-100 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
           <div className="inline-flex p-1 rounded-2xl bg-slate-100/80 border border-slate-200">
             <button
+              type="button"
               onClick={() => setMainTab("grafik")}
-              className={`flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold transition-all ${
+              className={`flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer ${
                 mainTab === "grafik"
                   ? "bg-white text-[#0F4C81] shadow-xs"
                   : "text-slate-600 hover:text-slate-900"
@@ -535,8 +553,9 @@ export default function FinanceDashboardPage() {
             </button>
 
             <button
+              type="button"
               onClick={() => setMainTab("operasional")}
-              className={`flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold transition-all ${
+              className={`flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer ${
                 mainTab === "operasional"
                   ? "bg-white text-[#0F4C81] shadow-xs"
                   : "text-slate-600 hover:text-slate-900"
