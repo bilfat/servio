@@ -1,4 +1,4 @@
-import mysql, { Pool } from "mysql2/promise";
+import mysql, { type Pool } from "mysql2/promise";
 import { getMysqlConfig } from "@/lib/devMonitor/db";
 import type {
   AiFeedbackValue,
@@ -16,6 +16,7 @@ export const AI_DATABASE_NAME = "servio_ai_db";
 const globalForAiDb = globalThis as unknown as {
   __servioAiPool?: Pool;
   __servioAiSchemaPromise?: Promise<void>;
+  __servioAiRecFeedbackFallback?: Map<string, boolean>;
 };
 
 async function initializeAiDatabaseAndTables(): Promise<void> {
@@ -92,6 +93,20 @@ async function initializeAiDatabaseAndTables(): Promise<void> {
         CONSTRAINT fk_ai_media_session FOREIGN KEY (session_id) REFERENCES ai_diagnosis_sessions(id) ON DELETE CASCADE
       ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
     `);
+
+    await adminConn.query(`
+      CREATE TABLE IF NOT EXISTS ai_recommendation_feedback (
+        id INT AUTO_INCREMENT PRIMARY KEY,
+        recommendation_id VARCHAR(120) NOT NULL,
+        customer_user_id VARCHAR(100) NULL,
+        is_helpful TINYINT(1) NOT NULL,
+        created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+        updated_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
+        UNIQUE KEY uq_ai_rec_feedback_rec_user (recommendation_id, customer_user_id),
+        INDEX idx_ai_rec_feedback_rec (recommendation_id),
+        INDEX idx_ai_rec_feedback_user (customer_user_id)
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+    `);
   } finally {
     await adminConn.end();
   }
@@ -123,6 +138,14 @@ export async function getAiPool(): Promise<Pool> {
     });
   }
   return globalForAiDb.__servioAiPool;
+}
+
+export async function closeAiPool(): Promise<void> {
+  if (globalForAiDb.__servioAiPool) {
+    const pool = globalForAiDb.__servioAiPool;
+    globalForAiDb.__servioAiPool = undefined;
+    await pool.end().catch(() => {});
+  }
 }
 
 function toIsoString(val: unknown): string {
@@ -598,4 +621,129 @@ export async function exportTrainingDatasetRows(options?: {
   }
 
   return records;
+}
+
+function getRecFeedbackFallbackStore(): Map<string, boolean> {
+  if (!globalForAiDb.__servioAiRecFeedbackFallback) {
+    globalForAiDb.__servioAiRecFeedbackFallback = new Map<string, boolean>();
+  }
+  return globalForAiDb.__servioAiRecFeedbackFallback;
+}
+
+export async function saveRecommendationFeedback(params: {
+  recommendationId: string;
+  isHelpful: boolean;
+  customerUserId?: string | null;
+}): Promise<{
+  recommendationId: string;
+  isHelpful: boolean;
+  storage: "MYSQL" | "MEMORY_FALLBACK";
+}> {
+  const recommendationId = String(params.recommendationId || "").trim().slice(0, 120);
+  const customerUserId =
+    params.customerUserId && String(params.customerUserId).trim()
+      ? String(params.customerUserId).trim().slice(0, 100)
+      : null;
+  const isHelpful = Boolean(params.isHelpful);
+  const isHelpfulInt = isHelpful ? 1 : 0;
+
+  try {
+    const pool = await getAiPool();
+    const [existing] = await pool.query<mysql.RowDataPacket[]>(
+      `SELECT id FROM ai_recommendation_feedback WHERE recommendation_id = ? AND customer_user_id <=> ? LIMIT 1`,
+      [recommendationId, customerUserId]
+    );
+
+    if (existing.length > 0) {
+      await pool.query(
+        `UPDATE ai_recommendation_feedback SET is_helpful = ?, updated_at = CURRENT_TIMESTAMP(3) WHERE id = ?`,
+        [isHelpfulInt, existing[0].id]
+      );
+    } else {
+      try {
+        await pool.query(
+          `INSERT INTO ai_recommendation_feedback (recommendation_id, customer_user_id, is_helpful) VALUES (?, ?, ?)`,
+          [recommendationId, customerUserId, isHelpfulInt]
+        );
+      } catch (insertErr: unknown) {
+        const code = (insertErr as { code?: string } | null)?.code;
+        if (code === "ER_DUP_ENTRY") {
+          await pool.query(
+            `UPDATE ai_recommendation_feedback SET is_helpful = ?, updated_at = CURRENT_TIMESTAMP(3) WHERE recommendation_id = ? AND customer_user_id <=> ?`,
+            [isHelpfulInt, recommendationId, customerUserId]
+          );
+        } else {
+          throw insertErr;
+        }
+      }
+    }
+
+    return { recommendationId, isHelpful, storage: "MYSQL" };
+  } catch {
+    const store = getRecFeedbackFallbackStore();
+    store.set(`${recommendationId}::${customerUserId || "ANON"}`, isHelpful);
+    return { recommendationId, isHelpful, storage: "MEMORY_FALLBACK" };
+  }
+}
+
+export async function getRecommendationFeedbackMap(
+  recommendationIds: string[],
+  customerUserId?: string | null
+): Promise<Record<string, boolean>> {
+  const cleanIds = Array.from(
+    new Set(
+      (recommendationIds || [])
+        .map((id) => String(id || "").trim().slice(0, 120))
+        .filter(Boolean)
+    )
+  ).slice(0, 100);
+
+  if (cleanIds.length === 0) return {};
+
+  const cleanUserId =
+    customerUserId && String(customerUserId).trim()
+      ? String(customerUserId).trim().slice(0, 100)
+      : null;
+
+  try {
+    const pool = await getAiPool();
+    const placeholders = cleanIds.map(() => "?").join(", ");
+    const sql = cleanUserId
+      ? `
+        SELECT recommendation_id, is_helpful
+        FROM ai_recommendation_feedback
+        WHERE recommendation_id IN (${placeholders})
+          AND (customer_user_id IS NULL OR customer_user_id = ?)
+        ORDER BY CASE WHEN customer_user_id = ? THEN 1 ELSE 0 END ASC, updated_at ASC
+      `
+      : `
+        SELECT recommendation_id, is_helpful
+        FROM ai_recommendation_feedback
+        WHERE recommendation_id IN (${placeholders})
+          AND customer_user_id IS NULL
+        ORDER BY updated_at ASC
+      `;
+
+    const queryParams = cleanUserId
+      ? [...cleanIds, cleanUserId, cleanUserId]
+      : cleanIds;
+    const [rows] = await pool.query<mysql.RowDataPacket[]>(sql, queryParams);
+
+    const out: Record<string, boolean> = {};
+    for (const row of rows) {
+      out[String(row.recommendation_id)] = Boolean(Number(row.is_helpful));
+    }
+    return out;
+  } catch {
+    const store = getRecFeedbackFallbackStore();
+    const out: Record<string, boolean> = {};
+    for (const id of cleanIds) {
+      if (cleanUserId && store.has(`${id}::${cleanUserId}`)) {
+        out[id] = Boolean(store.get(`${id}::${cleanUserId}`));
+      } else if (store.has(`${id}::ANON`)) {
+        out[id] = Boolean(store.get(`${id}::ANON`));
+      }
+    }
+    return out;
+  }
 }

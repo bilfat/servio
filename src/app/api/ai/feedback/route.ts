@@ -1,16 +1,24 @@
 import { NextRequest, NextResponse } from "next/server";
+import { handleAiCorsPreflight, withAiCors } from "@/lib/aiDiagnosis/cors";
 import { recordDiagnosisFeedback } from "@/lib/aiDiagnosis/db";
 import { sanitizeSessionIdForPath } from "@/lib/aiDiagnosis/mediaStorage";
 
 export const dynamic = "force-dynamic";
 
+export async function OPTIONS(request: NextRequest) {
+  return handleAiCorsPreflight(request);
+}
+
 export async function POST(request: NextRequest) {
   try {
     const body = await request.json().catch(() => null);
     if (!body || typeof body !== "object" || !body.sessionId) {
-      return NextResponse.json(
-        { ok: false, error: "INVALID_PAYLOAD", message: "sessionId wajib dikirim." },
-        { status: 400 }
+      return withAiCors(
+        NextResponse.json(
+          { ok: false, error: "INVALID_PAYLOAD", message: "sessionId wajib dikirim." },
+          { status: 400 }
+        ),
+        request
       );
     }
 
@@ -33,21 +41,27 @@ export async function POST(request: NextRequest) {
     });
 
     if (!updated) {
-      return NextResponse.json(
-        { ok: false, error: "SESSION_NOT_FOUND", message: "Sesi tidak ditemukan." },
-        { status: 404 }
+      return withAiCors(
+        NextResponse.json(
+          { ok: false, error: "SESSION_NOT_FOUND", message: "Sesi tidak ditemukan." },
+          { status: 404 }
+        ),
+        request
       );
     }
 
-    return NextResponse.json({ ok: true });
+    return withAiCors(NextResponse.json({ ok: true }), request);
   } catch (err: unknown) {
-    return NextResponse.json(
-      {
-        ok: false,
-        error: "FEEDBACK_ERROR",
-        message: err instanceof Error ? err.message : "Gagal menyimpan feedback.",
-      },
-      { status: 500 }
+    return withAiCors(
+      NextResponse.json(
+        {
+          ok: false,
+          error: "FEEDBACK_ERROR",
+          message: err instanceof Error ? err.message : "Gagal menyimpan feedback.",
+        },
+        { status: 500 }
+      ),
+      request
     );
   }
 }

@@ -1,6 +1,7 @@
 import crypto from "node:crypto";
 import { NextRequest, NextResponse } from "next/server";
 import { appendClientError } from "@/lib/devMonitor/clientTelemetryStore";
+import { handleAiCorsPreflight, withAiCors } from "@/lib/aiDiagnosis/cors";
 import {
   getSessionDetail,
   insertDiagnosisMedia,
@@ -38,11 +39,18 @@ function parseDataUrlOrBase64(raw: string): Buffer {
   return Buffer.from(base64Part, "base64");
 }
 
-export async function GET() {
-  return NextResponse.json({
-    ok: true,
-    capability: getPublicAiCapability(),
-  });
+export async function OPTIONS(request: NextRequest) {
+  return handleAiCorsPreflight(request);
+}
+
+export async function GET(request: NextRequest) {
+  return withAiCors(
+    NextResponse.json({
+      ok: true,
+      capability: getPublicAiCapability(),
+    }),
+    request
+  );
 }
 
 export async function POST(request: NextRequest) {
@@ -96,9 +104,12 @@ export async function POST(request: NextRequest) {
     } else {
       const body = await request.json().catch(() => null);
       if (!body || typeof body !== "object") {
-        return NextResponse.json(
-          { ok: false, error: "INVALID_BODY", message: "Format payload tidak valid." },
-          { status: 400 }
+        return withAiCors(
+          NextResponse.json(
+            { ok: false, error: "INVALID_BODY", message: "Format payload tidak valid." },
+            { status: 400 }
+          ),
+          request
         );
       }
 
@@ -127,13 +138,16 @@ export async function POST(request: NextRequest) {
     }
 
     if (!userMessage && parsedAttachments.length === 0) {
-      return NextResponse.json(
-        {
-          ok: false,
-          error: "EMPTY_INPUT",
-          message: "Tulis keluhan Anda atau lampirkan foto/video kerusakan terlebih dahulu.",
-        },
-        { status: 400 }
+      return withAiCors(
+        NextResponse.json(
+          {
+            ok: false,
+            error: "EMPTY_INPUT",
+            message: "Tulis keluhan Anda atau lampirkan foto/video kerusakan terlebih dahulu.",
+          },
+          { status: 400 }
+        ),
+        request
       );
     }
 
@@ -142,13 +156,16 @@ export async function POST(request: NextRequest) {
     }
 
     if (parsedAttachments.length > MAX_MEDIA_ATTACHMENTS_PER_TURN) {
-      return NextResponse.json(
-        {
-          ok: false,
-          error: "TOO_MANY_ATTACHMENTS",
-          message: `Maksimal ${MAX_MEDIA_ATTACHMENTS_PER_TURN} foto/keyframe per pesan.`,
-        },
-        { status: 400 }
+      return withAiCors(
+        NextResponse.json(
+          {
+            ok: false,
+            error: "TOO_MANY_ATTACHMENTS",
+            message: `Maksimal ${MAX_MEDIA_ATTACHMENTS_PER_TURN} foto/keyframe per pesan.`,
+          },
+          { status: 400 }
+        ),
+        request
       );
     }
 
@@ -286,20 +303,23 @@ export async function POST(request: NextRequest) {
       createdAt: nowIso,
     };
 
-    return NextResponse.json(
-      {
-        ok: true,
-        sessionId,
-        requestId,
-        fallbackNotice: engineRes.fallbackNotice || null,
-        capability: getPublicAiCapability(),
-        userMessage: userMsgView,
-        assistantMessage: assistantMsgView,
-      },
-      {
-        status: 200,
-        headers: { "X-Request-ID": requestId },
-      }
+    return withAiCors(
+      NextResponse.json(
+        {
+          ok: true,
+          sessionId,
+          requestId,
+          fallbackNotice: engineRes.fallbackNotice || null,
+          capability: getPublicAiCapability(),
+          userMessage: userMsgView,
+          assistantMessage: assistantMsgView,
+        },
+        {
+          status: 200,
+          headers: { "X-Request-ID": requestId },
+        }
+      ),
+      request
     );
   } catch (err: unknown) {
     const message =
@@ -317,9 +337,12 @@ export async function POST(request: NextRequest) {
       stack: err instanceof Error ? err.stack : null,
     });
 
-    return NextResponse.json(
-      { ok: false, requestId, error: "AI_DIAGNOSE_FAILED", message },
-      { status: 500, headers: { "X-Request-ID": requestId } }
+    return withAiCors(
+      NextResponse.json(
+        { ok: false, requestId, error: "AI_DIAGNOSE_FAILED", message },
+        { status: 500, headers: { "X-Request-ID": requestId } }
+      ),
+      request
     );
   }
 }

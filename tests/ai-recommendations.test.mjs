@@ -1,0 +1,514 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import { registerHooks } from "node:module";
+import path from "node:path";
+import test from "node:test";
+import { fileURLToPath, pathToFileURL } from "node:url";
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const repoRoot = path.resolve(__dirname, "..");
+const srcRoot = path.join(repoRoot, "src");
+
+function resolveTsFile(candidateBase) {
+  const candidates = [
+    candidateBase,
+    `${candidateBase}.ts`,
+    `${candidateBase}.tsx`,
+    `${candidateBase}.js`,
+    `${candidateBase}.mjs`,
+    path.join(candidateBase, "index.ts"),
+    path.join(candidateBase, "index.tsx"),
+    path.join(candidateBase, "index.js"),
+  ];
+  for (const filePath of candidates) {
+    if (fs.existsSync(filePath) && fs.statSync(filePath).isFile()) {
+      return pathToFileURL(filePath).href;
+    }
+  }
+  return null;
+}
+
+registerHooks({
+  resolve(specifier, context, nextResolve) {
+    if (specifier === "next/server") {
+      return nextResolve("next/server.js", context);
+    }
+    if (specifier.startsWith("@/")) {
+      const target = path.join(srcRoot, specifier.slice(2));
+      const resolved = resolveTsFile(target);
+      if (resolved) {
+        return { url: resolved, shortCircuit: true };
+      }
+    }
+    if (
+      (specifier.startsWith("./") || specifier.startsWith("../")) &&
+      context.parentURL &&
+      context.parentURL.startsWith("file://")
+    ) {
+      const parentDir = path.dirname(fileURLToPath(context.parentURL));
+      if (parentDir.startsWith(srcRoot)) {
+        const target = path.resolve(parentDir, specifier);
+        const resolved = resolveTsFile(target);
+        if (resolved) {
+          return { url: resolved, shortCircuit: true };
+        }
+      }
+    }
+    return nextResolve(specifier, context);
+  },
+});
+
+const SAMPLE_SERVICES = [
+  {
+    id: "svc-ac-1",
+    title: "Cuci AC Split & Cek Freon",
+    description: "Pembersihan unit indoor/outdoor AC split serta pengecekan tekanan freon.",
+    providerName: "Mitra Sejuk Bandung",
+    providerOrgId: "org-1",
+    categoryName: "AC & Pendingin",
+    subcategoryName: "Perawatan AC",
+    priceModel: "RANGE",
+    minPriceIdr: 85000,
+    maxPriceIdr: 150000,
+    estimatedCostLabel: "Rp 85.000 – Rp 150.000",
+    durationLabel: "1–2 Jam",
+    warrantyLabel: "Garansi 14 Hari",
+    primaryMediaUrl: null,
+    bookingUrl: "/bookings/new?serviceId=svc-ac-1",
+    sourceMethod: "HTTP_API",
+  },
+  {
+    id: "svc-listrik-1",
+    title: "Pengecekan Panel MCB & Instalasi Listrik",
+    description: "Inspeksi panel MCB, grounding, dan jalur listrik rumah.",
+    providerName: "Mitra Listrik Prima",
+    providerOrgId: "org-2",
+    categoryName: "Kelistrikan",
+    subcategoryName: "Instalasi & Panel",
+    priceModel: "RANGE",
+    minPriceIdr: 120000,
+    maxPriceIdr: 250000,
+    estimatedCostLabel: "Rp 120.000 – Rp 250.000",
+    durationLabel: "1–2 Jam",
+    warrantyLabel: "Garansi 30 Hari",
+    primaryMediaUrl: null,
+    bookingUrl: "/bookings/new?serviceId=svc-listrik-1",
+    sourceMethod: "HTTP_API",
+  },
+];
+
+const SAMPLE_PRODUCTS = [
+  {
+    id: "prd-filter-1",
+    name: "Filter Udara AC Split Carbon 1 PK",
+    brandName: "Daikin OEM",
+    description: "Filter pengganti anti-debu untuk unit AC split 0.5–1.5 PK.",
+    categoryName: "Suku Cadang AC",
+    subcategoryName: "Filter AC",
+    merchantName: "Toko Dingin Jaya",
+    priceMinIdr: 65000,
+    priceMaxIdr: 75000,
+    priceLabel: "Rp 65.000 – Rp 75.000",
+    totalStock: 12,
+    availability: "IN_STOCK",
+    variantSummary: "1 PK",
+    primaryMediaUrl: null,
+    productUrl: "/products/prd-filter-1",
+    sourceMethod: "HTTP_API",
+  },
+];
+
+test("cors.ts: sets CORS headers with echoed Origin or wildcard and handles OPTIONS 204", async () => {
+  const { withAiCors, handleAiCorsPreflight } = await import("@/lib/aiDiagnosis/cors");
+
+  const reqWithOrigin = new Request("http://localhost:3000/api/ai/recommendations", {
+    method: "GET",
+    headers: { Origin: "https://mobile-web.servio.id" },
+  });
+  const baseRes = new Response(JSON.stringify({ ok: true }), { status: 200 });
+  const corsRes = withAiCors(baseRes, reqWithOrigin);
+  assert.equal(corsRes.headers.get("Access-Control-Allow-Origin"), "https://mobile-web.servio.id");
+  assert.match(corsRes.headers.get("Access-Control-Allow-Headers") || "", /Authorization/);
+  assert.match(corsRes.headers.get("Access-Control-Allow-Headers") || "", /Content-Type/);
+  assert.match(corsRes.headers.get("Access-Control-Allow-Methods") || "", /OPTIONS/);
+
+  const reqNoOrigin = new Request("http://localhost:3000/api/ai/recommendations", {
+    method: "GET",
+  });
+  const wildcardRes = withAiCors(new Response(null, { status: 200 }), reqNoOrigin);
+  assert.equal(wildcardRes.headers.get("Access-Control-Allow-Origin"), "*");
+
+  const preflight = handleAiCorsPreflight(reqWithOrigin);
+  assert.equal(preflight.status, 204);
+  assert.equal(preflight.headers.get("Access-Control-Allow-Origin"), "https://mobile-web.servio.id");
+  assert.match(preflight.headers.get("Access-Control-Allow-Methods") || "", /GET/);
+  assert.match(preflight.headers.get("Access-Control-Allow-Methods") || "", /POST/);
+});
+
+test("recommendations.ts: Gemini mocked personalization + Bearer enrichment + strict hallucinated ID filtering", async () => {
+  const prevKey = process.env.GEMINI_API_KEY;
+  process.env.GEMINI_API_KEY = "test-gemini-key-recommendations";
+
+  try {
+    const { generateSmartRecommendations } = await import("@/lib/aiDiagnosis/recommendations");
+    const observedCalls = [];
+
+    const mockFetch = async (url, init = {}) => {
+      const targetUrl = String(url);
+      observedCalls.push({ url: targetUrl, headers: init.headers || {} });
+
+      if (targetUrl.startsWith("http://127.0.0.1:8001/api/v1/me/favorites")) {
+        return new Response(
+          JSON.stringify({
+            status: "success",
+            data: {
+              items: [
+                {
+                  id: "fav-1",
+                  target_type: "SERVICE",
+                  target_id: "svc-ac-1",
+                  title_snapshot: "Cuci AC Split & Cek Freon",
+                  category_snapshot: "AC & Pendingin",
+                },
+              ],
+            },
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        );
+      }
+
+      if (targetUrl.startsWith("http://127.0.0.1:8007/api/v1/order-jasa/orders")) {
+        return new Response(
+          JSON.stringify({
+            status: "success",
+            data: [
+              {
+                id: "ord-1",
+                service_offering_id: "svc-ac-1",
+                complaint_text: "AC kurang dingin di kamar utama",
+                service_snapshot: {
+                  title: "Cuci AC Split & Cek Freon",
+                  categoryName: "AC & Pendingin",
+                },
+                address_snapshot: { city: "Bandung" },
+              },
+            ],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        );
+      }
+
+      if (targetUrl.includes("generativelanguage.googleapis.com")) {
+        return new Response(
+          JSON.stringify({
+            candidates: [
+              {
+                content: {
+                  role: "model",
+                  parts: [
+                    {
+                      text: JSON.stringify({
+                        items: [
+                          {
+                            assetName: "AC Split Kamar Utama",
+                            title: "Jadwalkan Cuci AC Berkala",
+                            rationale: "Menjaga efisiensi pendinginan di Bandung dan mencegah kebocoran air.",
+                            estimatedSavingsIdr: 75000,
+                            linkedServiceId: "svc-ac-1",
+                            linkedProductId: null,
+                            targetType: "SERVICE",
+                            category: "AC & Pendingin",
+                          },
+                          {
+                            assetName: "Unit Halusinasi",
+                            title: "Servis Fiktif dari Halusinasi AI",
+                            rationale: "Tidak ada di katalog.",
+                            estimatedSavingsIdr: 99999,
+                            linkedServiceId: "svc-hallucinated-999",
+                            linkedProductId: "prd-hallucinated-888",
+                            targetType: "SERVICE",
+                            category: "Fiktif",
+                          },
+                          {
+                            assetName: "Filter AC Split",
+                            title: "Ganti Filter Karbon AC",
+                            rationale: "Sirkulasi udara lebih bersih dan beban kompresor lebih ringan.",
+                            estimatedSavingsIdr: 35000,
+                            linkedServiceId: null,
+                            linkedProductId: "prd-filter-1",
+                            targetType: "PRODUCT",
+                            category: "Suku Cadang AC",
+                          },
+                        ],
+                      }),
+                    },
+                  ],
+                },
+              },
+            ],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        );
+      }
+
+      throw new Error(`Unexpected fetch URL: ${targetUrl}`);
+    };
+
+    const result = await generateSmartRecommendations({
+      bearerToken: "bearer-token-cust-001",
+      limit: 4,
+      fetchImpl: mockFetch,
+      catalogServices: SAMPLE_SERVICES,
+      catalogProducts: SAMPLE_PRODUCTS,
+    });
+
+    assert.equal(result.ok, true);
+    assert.equal(result.providerMode, "GEMINI");
+    assert.equal(result.capability.geminiReady, true);
+
+    const favCall = observedCalls.find((c) => c.url.includes(":8001/api/v1/me/favorites"));
+    const orderCall = observedCalls.find((c) => c.url.includes(":8007/api/v1/order-jasa/orders"));
+    assert.ok(favCall, "Expected favorites enrichment request");
+    assert.ok(orderCall, "Expected orders enrichment request");
+    assert.equal(favCall.headers.Authorization || favCall.headers.authorization, "Bearer bearer-token-cust-001");
+
+    const allServiceIds = result.items.map((i) => i.linkedServiceId).filter(Boolean);
+    const allProductIds = result.items.map((i) => i.linkedProductId).filter(Boolean);
+    assert.ok(!allServiceIds.includes("svc-hallucinated-999"), "Hallucinated service ID must be dropped");
+    assert.ok(!allProductIds.includes("prd-hallucinated-888"), "Hallucinated product ID must be dropped");
+    assert.ok(allServiceIds.includes("svc-ac-1"), "Grounded service ID should remain");
+    assert.ok(allProductIds.includes("prd-filter-1"), "Grounded product ID should remain");
+
+    for (const item of result.items) {
+      assert.equal(typeof item.id, "string");
+      assert.ok(item.id.length > 0);
+      assert.equal(typeof item.assetName, "string");
+      assert.equal(typeof item.title, "string");
+      assert.equal(typeof item.rationale, "string");
+      assert.equal(typeof item.estimatedSavingsIdr, "number");
+      assert.ok(item.targetType === "SERVICE" || item.targetType === "PRODUCT");
+      assert.equal(typeof item.category, "string");
+      assert.ok(item.feedback === null || typeof item.feedback === "boolean");
+    }
+  } finally {
+    if (prevKey === undefined) delete process.env.GEMINI_API_KEY;
+    else process.env.GEMINI_API_KEY = prevKey;
+  }
+});
+
+test("recommendations.ts: Gemini 429 error & 401 enrichment errors fall back deterministically to RULE_FALLBACK", async () => {
+  const prevKey = process.env.GEMINI_API_KEY;
+  process.env.GEMINI_API_KEY = "test-gemini-key-429";
+
+  try {
+    const { generateSmartRecommendations } = await import("@/lib/aiDiagnosis/recommendations");
+
+    const mockFetch = async (url) => {
+      const targetUrl = String(url);
+      if (targetUrl.startsWith("http://127.0.0.1:8001/") || targetUrl.startsWith("http://127.0.0.1:8007/")) {
+        return new Response(JSON.stringify({ message: "Unauthorized" }), { status: 401 });
+      }
+      if (targetUrl.includes("generativelanguage.googleapis.com")) {
+        return new Response(
+          JSON.stringify({ error: { message: "Quota exceeded (429)" } }),
+          { status: 429, headers: { "Content-Type": "application/json" } }
+        );
+      }
+      throw new Error(`Unexpected fetch URL: ${targetUrl}`);
+    };
+
+    const result = await generateSmartRecommendations({
+      city: "Jakarta",
+      symptoms: "AC menetes dan bau lembap",
+      bearerToken: "expired-token",
+      limit: 3,
+      fetchImpl: mockFetch,
+      catalogServices: SAMPLE_SERVICES,
+      catalogProducts: SAMPLE_PRODUCTS,
+    });
+
+    assert.equal(result.ok, true);
+    assert.equal(result.providerMode, "RULE_FALLBACK");
+    assert.ok(result.items.length >= 1 && result.items.length <= 3);
+    assert.ok(
+      result.items.some((i) => i.linkedServiceId === "svc-ac-1"),
+      "Rule fallback should match AC service for AC symptoms"
+    );
+  } finally {
+    if (prevKey === undefined) delete process.env.GEMINI_API_KEY;
+    else process.env.GEMINI_API_KEY = prevKey;
+  }
+});
+
+test("recommendations.ts: missing API key triggers RULE_FALLBACK cleanly even with empty catalog", async () => {
+  const prevKey = process.env.GEMINI_API_KEY;
+  delete process.env.GEMINI_API_KEY;
+
+  try {
+    const { clearRamGeminiKey } = await import("@/lib/aiDiagnosis/runtimeConfig");
+    clearRamGeminiKey("test");
+    const { generateSmartRecommendations } = await import("@/lib/aiDiagnosis/recommendations");
+
+    const resultWithCatalog = await generateSmartRecommendations({
+      city: "Surabaya",
+      limit: 2,
+      catalogServices: SAMPLE_SERVICES,
+      catalogProducts: SAMPLE_PRODUCTS,
+    });
+
+    assert.equal(resultWithCatalog.ok, true);
+    assert.equal(resultWithCatalog.providerMode, "RULE_FALLBACK");
+    assert.equal(resultWithCatalog.items.length, 2);
+
+    const resultEmptyCatalog = await generateSmartRecommendations({
+      city: "Surabaya",
+      limit: 3,
+      catalogServices: [],
+      catalogProducts: [],
+    });
+
+    assert.equal(resultEmptyCatalog.ok, true);
+    assert.equal(resultEmptyCatalog.providerMode, "RULE_FALLBACK");
+    assert.ok(resultEmptyCatalog.items.length >= 1);
+  } finally {
+    if (prevKey === undefined) delete process.env.GEMINI_API_KEY;
+    else process.env.GEMINI_API_KEY = prevKey;
+  }
+});
+
+test("recommendations feedback persistence + API route handlers + CORS on all /api/ai/* routes", async () => {
+  const { NextRequest } = await import("next/server");
+  const recFeedbackRoute = await import("@/app/api/ai/recommendations/feedback/route");
+  const recRoute = await import("@/app/api/ai/recommendations/route");
+  const diagnoseRoute = await import("@/app/api/ai/diagnose/route");
+  const feedbackRoute = await import("@/app/api/ai/feedback/route");
+  const sessionRoute = await import("@/app/api/ai/sessions/[sessionId]/route");
+  const mediaRoute = await import("@/app/api/ai/media/[mediaId]/route");
+  const { getRecommendationFeedbackMap } = await import("@/lib/aiDiagnosis/db");
+
+  const origin = "http://localhost:8081";
+
+  // 1. Validation error on feedback route
+  const badFbReq = new NextRequest("http://localhost:3000/api/ai/recommendations/feedback", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Origin: origin },
+    body: JSON.stringify({ recommendationId: "", isHelpful: "yes" }),
+  });
+  const badFbRes = await recFeedbackRoute.POST(badFbReq);
+  assert.equal(badFbRes.status, 400);
+  assert.equal(badFbRes.headers.get("Access-Control-Allow-Origin"), origin);
+
+  // 2. Valid feedback persistence + update toggle
+  const recId = `rec-svc-${SAMPLE_SERVICES[0].id}`;
+  const goodFbReq = new NextRequest("http://localhost:3000/api/ai/recommendations/feedback", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Origin: origin },
+    body: JSON.stringify({ recommendationId: recId, isHelpful: true }),
+  });
+  const goodFbRes = await recFeedbackRoute.POST(goodFbReq);
+  assert.equal(goodFbRes.status, 200);
+  assert.equal(goodFbRes.headers.get("Access-Control-Allow-Origin"), origin);
+  const fbJson = await goodFbRes.json();
+  assert.deepEqual(fbJson, { ok: true, recommendationId: recId, isHelpful: true });
+
+  const fbMap = await getRecommendationFeedbackMap([recId]);
+  assert.equal(fbMap[recId], true);
+
+  const toggleFbReq = new NextRequest("http://localhost:3000/api/ai/recommendations/feedback", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Origin: origin },
+    body: JSON.stringify({ recommendationId: recId, isHelpful: false }),
+  });
+  const toggleFbRes = await recFeedbackRoute.POST(toggleFbReq);
+  assert.equal(toggleFbRes.status, 200);
+  const fbMapAfter = await getRecommendationFeedbackMap([recId]);
+  assert.equal(fbMapAfter[recId], false);
+
+  // 3. Recommendations GET, POST, and OPTIONS
+  const optRecRes = await recRoute.OPTIONS(
+    new NextRequest("http://localhost:3000/api/ai/recommendations", {
+      method: "OPTIONS",
+      headers: { Origin: origin },
+    })
+  );
+  assert.equal(optRecRes.status, 204);
+  assert.equal(optRecRes.headers.get("Access-Control-Allow-Origin"), origin);
+
+  const getRecRes = await recRoute.GET(
+    new NextRequest("http://localhost:3000/api/ai/recommendations?city=Jakarta&limit=2", {
+      method: "GET",
+      headers: { Origin: origin },
+    })
+  );
+  assert.equal(getRecRes.status, 200);
+  assert.equal(getRecRes.headers.get("Access-Control-Allow-Origin"), origin);
+  const getRecJson = await getRecRes.json();
+  assert.equal(getRecJson.ok, true);
+  assert.ok(getRecJson.providerMode === "GEMINI" || getRecJson.providerMode === "RULE_FALLBACK");
+  assert.ok(Array.isArray(getRecJson.items));
+
+  const postRecRes = await recRoute.POST(
+    new NextRequest("http://localhost:3000/api/ai/recommendations", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Origin: origin },
+      body: JSON.stringify({
+        city: "Bandung",
+        symptoms: "AC tidak dingin",
+        limit: 2,
+      }),
+    })
+  );
+  assert.equal(postRecRes.status, 200);
+  assert.equal(postRecRes.headers.get("Access-Control-Allow-Origin"), origin);
+  const postRecJson = await postRecRes.json();
+  assert.equal(postRecJson.ok, true);
+  assert.ok(Array.isArray(postRecJson.items));
+
+  // 4. Existing /api/ai/* routes OPTIONS + CORS checks
+  for (const mod of [diagnoseRoute, feedbackRoute, sessionRoute, mediaRoute, recFeedbackRoute]) {
+    const optRes = await mod.OPTIONS(
+      new NextRequest("http://localhost:3000/api/ai/test", {
+        method: "OPTIONS",
+        headers: { Origin: origin },
+      })
+    );
+    assert.equal(optRes.status, 204);
+    assert.equal(optRes.headers.get("Access-Control-Allow-Origin"), origin);
+  }
+
+  const diagGetRes = await diagnoseRoute.GET(
+    new NextRequest("http://localhost:3000/api/ai/diagnose", {
+      method: "GET",
+      headers: { Origin: origin },
+    })
+  );
+  assert.equal(diagGetRes.status, 200);
+  assert.equal(diagGetRes.headers.get("Access-Control-Allow-Origin"), origin);
+  const diagJson = await diagGetRes.json();
+  assert.equal(diagJson.ok, true);
+});
+
+test.after(async () => {
+  try {
+    const { closeAiPool, getAiPool } = await import("@/lib/aiDiagnosis/db");
+    try {
+      const pool = await getAiPool();
+      await pool.query("DELETE FROM ai_recommendation_feedback WHERE recommendation_id = ?", [
+        `rec-svc-${SAMPLE_SERVICES[0].id}`,
+      ]);
+    } catch {
+      // Ignore if MySQL is unavailable in isolated test env
+    }
+    await closeAiPool();
+  } catch {
+    // Ignore cleanup errors
+  }
+
+  const devPools = globalThis.__servioDevPools;
+  if (devPools instanceof Map) {
+    for (const pool of devPools.values()) {
+      await pool.end().catch(() => {});
+    }
+    devPools.clear();
+  }
+});
