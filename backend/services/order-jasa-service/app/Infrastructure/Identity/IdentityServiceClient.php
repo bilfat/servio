@@ -143,13 +143,35 @@ class IdentityServiceClient implements IdentityServiceClientInterface
     }
 
     /**
-     * Introspect session token.
+     * Introspect session token against Identity Service (:8001).
      */
     public function introspectSession(string $token): array
     {
-        return [
-            'valid' => true,
-            'token' => $token,
-        ];
+        if (empty($this->internalKey)) {
+            Log::error('IdentityServiceClient: internal_key is not configured for introspectSession.');
+            return ['active' => false];
+        }
+
+        try {
+            $response = Http::withHeaders([
+                'X-Internal-Service-Key' => (string) $this->internalKey,
+                'Accept' => 'application/json',
+            ])
+            ->timeout($this->timeoutMs / 1000)
+            ->post("{$this->baseUrl}/internal/v1/auth/sessions/introspect", [
+                'session_reference' => $token,
+            ]);
+
+            if ($response->successful()) {
+                $data = $response->json('data');
+                if (is_array($data) && !empty($data['active'])) {
+                    return $data;
+                }
+            }
+        } catch (\Throwable $e) {
+            Log::warning("IdentityServiceClient: introspectSession failed: {$e->getMessage()}");
+        }
+
+        return ['active' => false];
     }
 }

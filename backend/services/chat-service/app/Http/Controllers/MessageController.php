@@ -19,6 +19,11 @@ class MessageController extends Controller
 {
     protected function getAuthUser(Request $request): array
     {
+        $actor = $request->attributes->get('actor');
+        if (is_array($actor) && !empty($actor['id'])) {
+            return $actor;
+        }
+
         return [
             'id' => $request->header('X-Actor-User-Id') ?: $request->header('X-User-Id') ?: 'user-guest-001',
             'role' => strtoupper($request->header('X-Actor-Role') ?: $request->header('X-User-Role') ?: 'CUSTOMER'),

@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Http\Middleware;
 
+use App\Infrastructure\Identity\IdentityServiceClient;
 use App\Support\ApiResponse;
 use App\Support\AuthenticatedActor;
 use Closure;
@@ -27,6 +28,10 @@ class AuthenticateAfterSalesActor
         'SUPPORT',
         'CEO_PRODUCT_OWNER',
     ];
+
+    public function __construct(
+        protected IdentityServiceClient $identityClient
+    ) {}
 
     public function handle(Request $request, Closure $next, string $mode = 'required'): Response
     {
@@ -105,6 +110,44 @@ class AuthenticateAfterSalesActor
                     organizationIsActive: $orgActive,
                     membershipIsActive: $membershipActive,
                 );
+            }
+        }
+
+        // Mobile / direct client fallback: Inspect Bearer token via Identity Service
+        if (!$actor) {
+            $token = $request->bearerToken();
+            if ($token) {
+                $sessionData = $this->identityClient->introspectSession($token);
+                if ($sessionData && !empty($sessionData['user_id'])) {
+                    $roleUpper = strtoupper(trim((string) ($sessionData['role_code'] ?? 'CUSTOMER')));
+
+                    if (!in_array($roleUpper, self::ALLOWED_ROLES, true)) {
+                        return ApiResponse::error(
+                            'AFTER_SALES_FORBIDDEN_ROLE',
+                            'Role aktor tidak dikenal dalam sistem purnajual.',
+                            403
+                        );
+                    }
+
+                    $resolvedOrgType = null;
+                    if ($roleUpper === 'MERCHANT') {
+                        $resolvedOrgType = 'MERCHANT';
+                    } elseif (in_array($roleUpper, ['PROVIDER', 'SERVICE_PROVIDER'], true)) {
+                        $resolvedOrgType = 'PROVIDER';
+                    }
+
+                    $actor = new AuthenticatedActor(
+                        id: (string) $sessionData['user_id'],
+                        role: $roleUpper,
+                        organizationId: !empty($sessionData['organization_id']) ? (string) $sessionData['organization_id'] : null,
+                        organizationType: $resolvedOrgType,
+                        roleAssignmentId: !empty($sessionData['role_assignment_id']) ? (string) $sessionData['role_assignment_id'] : null,
+                        authzVersion: (int) ($sessionData['authz_version'] ?? 1),
+                        isGuest: false,
+                        organizationIsActive: true,
+                        membershipIsActive: true,
+                    );
+                }
             }
         }
 

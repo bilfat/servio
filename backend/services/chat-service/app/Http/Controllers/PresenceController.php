@@ -11,12 +11,26 @@ use Illuminate\Http\Request;
 
 class PresenceController extends Controller
 {
+    protected function getAuthUser(Request $request): array
+    {
+        $actor = $request->attributes->get('actor');
+        if (is_array($actor) && !empty($actor['id'])) {
+            return $actor;
+        }
+
+        return [
+            'id' => $request->header('X-Actor-User-Id') ?: $request->header('X-User-Id') ?: $request->input('user_id'),
+            'role' => strtoupper($request->header('X-Actor-Role') ?: $request->header('X-User-Role') ?: 'CUSTOMER'),
+        ];
+    }
+
     /**
      * Heartbeat / update active status and active room.
      */
     public function heartbeat(Request $request): JsonResponse
     {
-        $userId = $request->header('X-Actor-User-Id') ?: $request->header('X-User-Id') ?: $request->input('user_id');
+        $me = $this->getAuthUser($request);
+        $userId = $me['id'] ?? null;
         if (!$userId) {
             return ApiResponse::error('USER_ID_REQUIRED', 'Identitas pengguna diperlukan.', 400);
         }

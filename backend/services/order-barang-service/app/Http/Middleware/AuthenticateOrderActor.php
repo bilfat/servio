@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Http\Middleware;
 
+use App\Infrastructure\Identity\IdentityServiceClient;
 use App\Support\ApiResponse;
 use App\Support\AuthenticatedActor;
 use Closure;
@@ -12,6 +13,10 @@ use Symfony\Component\HttpFoundation\Response;
 
 class AuthenticateOrderActor
 {
+    public function __construct(
+        protected IdentityServiceClient $identityClient
+    ) {}
+
     public function handle(Request $request, Closure $next, string $mode = 'required'): Response
     {
         $actor = null;
@@ -60,6 +65,28 @@ class AuthenticateOrderActor
                     organizationIsActive: $orgActive,
                     membershipIsActive: $membershipActive,
                 );
+            }
+        }
+
+        // 2. Mobile / direct client fallback: Inspect Bearer token via Identity Service
+        if (!$actor) {
+            $token = $request->bearerToken();
+            if ($token) {
+                $sessionData = $this->identityClient->introspectSession($token);
+                if ($sessionData && !empty($sessionData['user_id'])) {
+                    $roleUpper = strtoupper((string) ($sessionData['role_code'] ?? 'CUSTOMER'));
+                    $actor = new AuthenticatedActor(
+                        id: (string) $sessionData['user_id'],
+                        role: $roleUpper,
+                        organizationId: !empty($sessionData['organization_id']) ? (string) $sessionData['organization_id'] : null,
+                        organizationType: $roleUpper === 'MERCHANT' ? 'MERCHANT' : null,
+                        roleAssignmentId: !empty($sessionData['role_assignment_id']) ? (string) $sessionData['role_assignment_id'] : null,
+                        authzVersion: (int) ($sessionData['authz_version'] ?? 1),
+                        isGuest: false,
+                        organizationIsActive: true,
+                        membershipIsActive: true,
+                    );
+                }
             }
         }
 

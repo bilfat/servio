@@ -1,0 +1,112 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Tests\Feature;
+
+use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\Http;
+use Tests\TestCase;
+
+class BearerAuthIntrospectionTest extends TestCase
+{
+    use RefreshDatabase;
+
+    public function test_bearer_token_authenticates_customer_via_identity_introspection(): void
+    {
+        Http::fake([
+            '*/internal/v1/auth/sessions/introspect' => Http::response([
+                'success' => true,
+                'code' => 'IDENTITY_SESSION_ACTIVE',
+                'data' => [
+                    'active' => true,
+                    'user_id' => 'cust-chat-bearer-01',
+                    'name' => 'Budi Chat',
+                    'avatar' => 'https://example.com/avatar.jpg',
+                    'role_code' => 'CUSTOMER',
+                    'role_assignment_id' => 'ra-chat-01',
+                    'organization_id' => null,
+                    'authz_version' => 1,
+                ],
+            ], 200),
+        ]);
+
+        $initiateResponse = $this->postJson('/api/v1/chat/conversations/initiate', [
+            'target_user_id' => 'merchant-user-01',
+            'target_entity_type' => 'merchant',
+            'target_entity_id' => 'org-merchant-01',
+            'target_display_name' => 'Toko Sejahtera',
+        ], [
+            'Authorization' => 'Bearer servio_test_token',
+            'Accept' => 'application/json',
+        ]);
+
+        $initiateResponse->assertStatus(201);
+        $participants = $initiateResponse->json('data.conversation.participants') ?? [];
+        $userIds = collect($participants)->pluck('user_id')->all();
+        $this->assertContains('cust-chat-bearer-01', $userIds);
+        $this->assertNotContains('user-guest-001', $userIds);
+
+        $heartbeatResponse = $this->postJson('/api/v1/chat/presence/heartbeat', [
+            'is_online' => true,
+        ], [
+            'Authorization' => 'Bearer servio_test_token',
+            'Accept' => 'application/json',
+        ]);
+
+        $heartbeatResponse->assertStatus(200)
+            ->assertJsonPath('data.user_id', 'cust-chat-bearer-01');
+
+        Http::assertSent(function ($request) {
+            return str_contains($request->url(), '/internal/v1/auth/sessions/introspect')
+                && $request->hasHeader('X-Internal-Service-Key')
+                && ($request['session_reference'] ?? null) === 'servio_test_token';
+        });
+    }
+
+    public function test_inactive_bearer_token_is_rejected_with_401(): void
+    {
+        Http::fake([
+            '*/internal/v1/auth/sessions/introspect' => Http::response([
+                'success' => true,
+                'code' => 'IDENTITY_SESSION_INACTIVE',
+                'data' => [
+                    'active' => false,
+                ],
+            ], 200),
+        ]);
+
+        $response = $this->getJson('/api/v1/chat/conversations', [
+            'Authorization' => 'Bearer inactive_servio_token',
+            'Accept' => 'application/json',
+        ]);
+
+        $response->assertStatus(401);
+    }
+
+    public function test_gateway_key_and_actor_headers_remain_compatible(): void
+    {
+        Http::fake();
+
+        $withGatewayResponse = $this->getJson('/api/v1/chat/conversations', [
+            'X-Gateway-Key' => config('services.gateway.key', 'servio_local_gateway_key_2026'),
+            'X-Actor-User-Id' => 'cust-chat-web-01',
+            'X-Actor-Role' => 'CUSTOMER',
+            'X-Actor-Name' => 'Web User',
+            'Accept' => 'application/json',
+        ]);
+
+        $withGatewayResponse->assertStatus(200);
+
+        $legacyWebResponse = $this->getJson('/api/v1/chat/conversations', [
+            'X-Actor-User-Id' => 'cust-chat-web-02',
+            'X-Actor-Role' => 'CUSTOMER',
+            'X-Actor-Name' => 'Web User Legacy',
+            'Accept' => 'application/json',
+        ]);
+
+        $legacyWebResponse->assertStatus(200);
+
+        Http::assertNothingSent();
+    }
+}

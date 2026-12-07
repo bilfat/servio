@@ -55,9 +55,11 @@ class AuthenticateCategoryActor
             }
         }
 
-        // 2. Browser request: Inspect Sanctum SPA session cookie (no bearer token fallback)
+        // 2. Browser or mobile request: Inspect Sanctum SPA session cookie or Bearer token
         if (! $actor) {
-            $sessionRef = $request->cookie('servio_session');
+            $sessionRef = $request->cookie('servio_session')
+                ?: $request->cookie('servio_token')
+                ?: $request->bearerToken();
 
             if ($sessionRef) {
                 $sessionData = $this->identityClient->introspectSession($sessionRef);

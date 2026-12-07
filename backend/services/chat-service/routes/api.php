@@ -22,7 +22,7 @@ Route::get('/health', function () {
     ]);
 });
 
-Route::prefix('v1/chat')->group(function () {
+Route::prefix('v1/chat')->middleware('chat.auth:required')->group(function () {
     // 1. Conversations
     Route::post('/conversations/initiate', [ConversationController::class, 'initiate']);
     Route::get('/conversations', [ConversationController::class, 'index']);
