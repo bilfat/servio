@@ -15,6 +15,10 @@ return Application::configure(basePath: dirname(__DIR__))
         health: '/up',
     )
     ->withMiddleware(function (Middleware $middleware): void {
+        $middleware->encryptCookies(except: [
+            'servio_session',
+            'servio_token',
+        ]);
         $middleware->alias([
             'chat.auth' => \App\Http\Middleware\AuthenticateChatActor::class,
         ]);
