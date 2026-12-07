@@ -179,4 +179,37 @@ class BearerAuthIntrospectionTest extends TestCase
         $bearerResponse->assertStatus(201)
             ->assertJsonPath('success', true);
     }
+
+    public function test_servio_session_cookie_authenticates_via_identity_introspection(): void
+    {
+        Http::fake([
+            '*/internal/v1/auth/sessions/introspect' => Http::response([
+                'success' => true,
+                'code' => 'IDENTITY_SESSION_ACTIVE',
+                'data' => [
+                    'active' => true,
+                    'user_id' => 'cust-chat-cookie-01',
+                    'name' => 'Cookie Chat User',
+                    'role_code' => 'CUSTOMER',
+                    'role_assignment_id' => 'ra-cookie-01',
+                    'organization_id' => null,
+                    'authz_version' => 1,
+                ],
+            ], 200),
+        ]);
+
+        $response = $this->withCredentials()
+            ->withUnencryptedCookie('servio_session', 'servio_cookie_token')
+            ->getJson('/api/v1/chat/conversations', [
+                'Accept' => 'application/json',
+            ]);
+
+        $response->assertStatus(200);
+
+        Http::assertSent(function ($request) {
+            return str_contains($request->url(), '/internal/v1/auth/sessions/introspect')
+                && $request->hasHeader('X-Internal-Service-Key')
+                && ($request['session_reference'] ?? null) === 'servio_cookie_token';
+        });
+    }
 }

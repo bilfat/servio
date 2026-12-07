@@ -6,24 +6,20 @@ const CHAT_SERVICE_BASE_URL = (
   process.env.CHAT_INTERNAL_BASE_URL || "http://127.0.0.1:8009"
 ).replace(/\/+$/, "");
 
-const FORWARDED_ACTOR_HEADERS = [
-  "x-actor-user-id",
-  "x-actor-role",
-  "x-actor-name",
-  "x-actor-avatar",
-  "x-actor-org-id",
-  "x-user-id",
-  "x-user-role",
-  "x-org-id",
-] as const;
+function extractBearerToken(request: NextRequest): string | null {
+  const authHeader = request.headers.get("authorization");
+  if (authHeader) {
+    const match = authHeader.match(/^Bearer\s+(.+)$/i);
+    if (match && match[1].trim() !== "") {
+      return match[1].trim();
+    }
+  }
 
-function resolveGatewayKey(): string {
-  return (
-    process.env.CHAT_GATEWAY_KEY ||
-    process.env.SERVICE_GATEWAY_KEY ||
-    process.env.AFTER_SALES_GATEWAY_KEY ||
-    (process.env.NODE_ENV === "production" ? "" : "servio_local_gateway_key_2026")
-  );
+  const cookieToken =
+    request.cookies.get("servio_token")?.value?.trim() ||
+    request.cookies.get("servio_session")?.value?.trim();
+
+  return cookieToken || null;
 }
 
 async function proxyToChatService(
@@ -42,10 +38,30 @@ async function proxyToChatService(
     );
   }
 
+  const method = request.method.toUpperCase();
+  if (method === "OPTIONS") {
+    return new NextResponse(null, { status: 204 });
+  }
+
+  const bearerToken = extractBearerToken(request);
+  if (!bearerToken) {
+    return NextResponse.json(
+      {
+        success: false,
+        code: "CHAT_UNAUTHENTICATED",
+        error: { message: "Autentikasi diperlukan untuk mengakses layanan obrolan." },
+      },
+      { status: 401 }
+    );
+  }
+
   const targetUrl = `${CHAT_SERVICE_BASE_URL}/api/v1/chat/${path.join("/")}${request.nextUrl.search}`;
 
+  // Strip/never forward X-Actor-*, X-User-*, X-Org-Id, or X-Gateway-Key from external callers.
+  // Only forward real session credentials and safe request metadata.
   const forwardHeaders = new Headers();
   forwardHeaders.set("Accept", request.headers.get("accept") || "application/json");
+  forwardHeaders.set("Authorization", `Bearer ${bearerToken}`);
 
   const contentType = request.headers.get("content-type");
   if (contentType) {
@@ -67,32 +83,7 @@ async function proxyToChatService(
     forwardHeaders.set("Cookie", cookieHeader);
   }
 
-  for (const headerName of FORWARDED_ACTOR_HEADERS) {
-    const val = request.headers.get(headerName);
-    if (val) {
-      forwardHeaders.set(headerName, val);
-    }
-  }
-
-  const authHeader = request.headers.get("authorization");
-  if (authHeader) {
-    forwardHeaders.set("Authorization", authHeader);
-  } else if (!forwardHeaders.has("x-actor-user-id") && !forwardHeaders.has("x-user-id")) {
-    const sessionToken =
-      request.cookies.get("servio_token")?.value ||
-      request.cookies.get("servio_session")?.value;
-    if (sessionToken) {
-      forwardHeaders.set("Authorization", `Bearer ${sessionToken}`);
-    }
-  }
-
-  const gatewayKey = resolveGatewayKey();
-  if (gatewayKey) {
-    forwardHeaders.set("X-Gateway-Key", gatewayKey);
-  }
-
-  const method = request.method.toUpperCase();
-  const hasBody = method !== "GET" && method !== "HEAD" && method !== "OPTIONS";
+  const hasBody = method !== "GET" && method !== "HEAD";
   const bodyBuffer = hasBody ? await request.arrayBuffer() : undefined;
 
   try {

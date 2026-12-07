@@ -566,6 +566,26 @@ const CANONICAL_PARTNER_MAP: Record<
   },
 };
 
+function getChatCookie(name: string): string | null {
+  if (typeof document === "undefined") return null;
+  const match = document.cookie
+    .split("; ")
+    .find((row) => row.startsWith(`${name}=`));
+  return match ? decodeURIComponent(match.split("=").slice(1).join("=")) : null;
+}
+
+function getChatAuthHeaders(isJson = false): Record<string, string> {
+  const headers: Record<string, string> = {};
+  if (isJson) {
+    headers["Content-Type"] = "application/json";
+  }
+  const token = getChatCookie("servio_token") || getChatCookie("servio_session");
+  if (token) {
+    headers["Authorization"] = `Bearer ${token}`;
+  }
+  return headers;
+}
+
 export function UniversalChatView({
   currentEntityRole = "customer",
   portalTitle,
@@ -719,12 +739,8 @@ export function UniversalChatView({
         try {
           const initRes = await fetch("/api/v1/chat/conversations/initiate", {
             method: "POST",
-            headers: {
-              "Content-Type": "application/json",
-              "X-Actor-User-Id": actor.id,
-              "X-Actor-Role": actor.role,
-              "X-Actor-Name": actor.name,
-            },
+            credentials: "include",
+            headers: getChatAuthHeaders(true),
             body: JSON.stringify({
               target_user_id: targetUserId,
               target_entity_type: targetEntityType,
@@ -747,11 +763,8 @@ export function UniversalChatView({
 
       // Fetch list of conversations for current actor
       const res = await fetch("/api/v1/chat/conversations", {
-        headers: {
-          "X-Actor-User-Id": actor.id,
-          "X-Actor-Role": actor.role,
-          "X-Actor-Name": actor.name,
-        },
+        credentials: "include",
+        headers: getChatAuthHeaders(false),
       });
 
       if (!res.ok) {
@@ -852,10 +865,8 @@ export function UniversalChatView({
       setIsLoadingMessages(true);
       try {
         const res = await fetch(`/api/v1/chat/conversations/${activeChatId}/messages`, {
-          headers: {
-            "X-Actor-User-Id": actor.id,
-            "X-Actor-Role": actor.role,
-          },
+          credentials: "include",
+          headers: getChatAuthHeaders(false),
         });
 
         if (!res.ok) return;
@@ -965,11 +976,8 @@ export function UniversalChatView({
         // Notify server that message was read
         fetch(`/api/v1/chat/conversations/${activeChatId}/status`, {
           method: "PATCH",
-          headers: {
-            "Content-Type": "application/json",
-            "X-Actor-User-Id": actor.id,
-            "X-Actor-Role": actor.role,
-          },
+          credentials: "include",
+          headers: getChatAuthHeaders(true),
           body: JSON.stringify({ status: "read", message_ids: [data.id] }),
         }).catch(() => {});
       }
@@ -1078,11 +1086,8 @@ export function UniversalChatView({
       const msgType = contextToAttach ? `context_${contextToAttach.type}` : "text";
       const res = await fetch(`/api/v1/chat/conversations/${activeChatId}/messages`, {
         method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "X-Actor-User-Id": actor.id,
-          "X-Actor-Role": actor.role,
-        },
+        credentials: "include",
+        headers: getChatAuthHeaders(true),
         body: JSON.stringify({
           client_msg_id: clientMsgId,
           type: msgType,
@@ -1158,11 +1163,8 @@ export function UniversalChatView({
 
       const res = await fetch("/api/v1/chat/upload-media", {
         method: "POST",
-        headers: {
-          "X-Actor-User-Id": actor.id,
-          "X-Actor-Role": actor.role,
-          "X-Actor-Name": actor.name,
-        },
+        credentials: "include",
+        headers: getChatAuthHeaders(false),
         body: formData,
       });
 
@@ -1175,11 +1177,8 @@ export function UniversalChatView({
       // Send media message to chat room
       const msgRes = await fetch(`/api/v1/chat/conversations/${activeChatId}/messages`, {
         method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "X-Actor-User-Id": actor.id,
-          "X-Actor-Role": actor.role,
-        },
+        credentials: "include",
+        headers: getChatAuthHeaders(true),
         body: JSON.stringify({
           client_msg_id: clientMsgId,
           type: "image",
