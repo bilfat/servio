@@ -247,6 +247,7 @@ class ProfileOrganizationController extends Controller
         }
 
         $userAddress = $profile?->address_json;
+        $personalProfile = $this->buildPersonalProfilePayload($profile, $birthDateStr);
 
         return ApiResponse::success([
             'id' => $user->id,
@@ -254,6 +255,9 @@ class ProfileOrganizationController extends Controller
             'legal_name' => $profile?->legal_name ?? $profile?->display_name ?? 'Pengguna',
             'gender' => $profile?->gender,
             'birth_date' => $birthDateStr,
+            'bio' => $profile?->bio,
+            'emergency_contact' => $profile?->emergency_contact,
+            'emergencyContact' => $profile?->emergency_contact,
             'email' => $user->email,
             'phone' => $user->phone_e164,
             'phone_masked' => $user->phone_e164 ? substr($user->phone_e164, 0, 4) . '****' . substr($user->phone_e164, -2) : null,
@@ -269,24 +273,8 @@ class ProfileOrganizationController extends Controller
             'address' => $userAddress,
             'address_json' => $userAddress,
             'addressData' => $userAddress,
-            'personal_profile' => [
-                'displayName' => $profile?->display_name ?? 'Pengguna',
-                'legalName' => $profile?->legal_name ?? $profile?->display_name ?? 'Pengguna',
-                'gender' => $profile?->gender,
-                'dateOfBirth' => $birthDateStr,
-                'avatar' => $profile?->photo_path ?? '/brand/logo.png',
-                'address' => $userAddress,
-                'address_json' => $userAddress,
-            ],
-            'personalProfile' => [
-                'displayName' => $profile?->display_name ?? 'Pengguna',
-                'legalName' => $profile?->legal_name ?? $profile?->display_name ?? 'Pengguna',
-                'gender' => $profile?->gender,
-                'dateOfBirth' => $birthDateStr,
-                'avatar' => $profile?->photo_path ?? '/brand/logo.png',
-                'address' => $userAddress,
-                'address_json' => $userAddress,
-            ],
+            'personal_profile' => $personalProfile,
+            'personalProfile' => $personalProfile,
             'nik_format_status' => ($nikRecord || $verificationReq) ? 'FORMAT_VALID' : null,
             'nik_locked' => ($nikRecord !== null || $verificationReq !== null),
             'email_otp_verified' => $user->email_verified_at !== null,
@@ -347,6 +335,9 @@ class ProfileOrganizationController extends Controller
             'gender' => 'nullable|string|max:30',
             'birth_date' => 'nullable|string|max:30',
             'date_of_birth' => 'nullable|string|max:30',
+            'bio' => 'nullable|string|max:1000',
+            'emergency_contact' => 'nullable|string|max:40',
+            'emergencyContact' => 'nullable|string|max:40',
             'phone' => 'nullable|string|max:20',
             'locale' => 'nullable|string|max:12',
             'address' => 'nullable',
@@ -368,6 +359,12 @@ class ProfileOrganizationController extends Controller
         if (!empty($rawBirth)) {
             $profile->birth_date = substr(trim($rawBirth), 0, 10);
         }
+        if (array_key_exists('bio', $validated)) {
+            $profile->bio = $validated['bio'];
+        }
+        if (array_key_exists('emergency_contact', $validated) || array_key_exists('emergencyContact', $validated)) {
+            $profile->emergency_contact = $validated['emergency_contact'] ?? $validated['emergencyContact'] ?? null;
+        }
         if (isset($validated['locale'])) {
             $profile->locale = $validated['locale'];
         }
@@ -386,24 +383,47 @@ class ProfileOrganizationController extends Controller
         AuditService::log($user->id, 'IDENTITY_PROFILE_UPDATED', 'user_profile', $user->id, 'SUCCESS');
 
         $nikRecord = $user->nikRecord;
+        $birthDateStr = $profile->birth_date ? (is_string($profile->birth_date) ? substr($profile->birth_date, 0, 10) : $profile->birth_date->format('Y-m-d')) : null;
+        $personalProfile = $this->buildPersonalProfilePayload($profile, $birthDateStr);
 
         return ApiResponse::success([
             'id' => $user->id,
             'name' => $profile->display_name,
             'legal_name' => $profile->legal_name,
             'gender' => $profile->gender,
-            'birth_date' => $profile->birth_date ? (is_string($profile->birth_date) ? substr($profile->birth_date, 0, 10) : $profile->birth_date->format('Y-m-d')) : null,
+            'birth_date' => $birthDateStr,
+            'bio' => $profile->bio,
+            'emergency_contact' => $profile->emergency_contact,
+            'emergencyContact' => $profile->emergency_contact,
             'email' => $user->email,
             'phone' => $user->phone_e164,
             'photo_url' => $profile->photo_path,
             'address' => $profile->address_json,
             'address_json' => $profile->address_json,
             'addressData' => $profile->address_json,
+            'personal_profile' => $personalProfile,
+            'personalProfile' => $personalProfile,
             'nik_masked' => $nikRecord?->masked_nik,
             'nik_format_status' => $nikRecord ? 'FORMAT_VALID' : null,
             'nik_locked' => $nikRecord !== null,
             'account_status' => $user->status,
         ], 'IDENTITY_PROFILE_UPDATED', 200);
+    }
+
+    private function buildPersonalProfilePayload(?UserProfile $profile, ?string $birthDateStr): array
+    {
+        return [
+            'displayName' => $profile?->display_name ?? 'Pengguna',
+            'legalName' => $profile?->legal_name ?? $profile?->display_name ?? 'Pengguna',
+            'gender' => $profile?->gender,
+            'dateOfBirth' => $birthDateStr,
+            'bio' => $profile?->bio,
+            'emergency_contact' => $profile?->emergency_contact,
+            'emergencyContact' => $profile?->emergency_contact,
+            'avatar' => $profile?->photo_path ?? '/brand/logo.png',
+            'address' => $profile?->address_json,
+            'address_json' => $profile?->address_json,
+        ];
     }
 
     /**

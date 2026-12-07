@@ -208,4 +208,47 @@ class CustomerAddressBookTest extends TestCase
             'id' => $otherAddr->id,
         ]);
     }
+
+    public function test_customer_address_persists_rt_rw_and_landmark(): void
+    {
+        $payload = [
+            'label' => 'Rumah Pondok Indah',
+            'recipientName' => 'Test Customer',
+            'phone' => '+62811223344',
+            'addressLine' => 'Jl. Metro Pondok Indah No. 88',
+            'city' => 'Jakarta Selatan',
+            'district' => 'Kebayoran Lama',
+            'province' => 'DKI Jakarta',
+            'postalCode' => '12310',
+            'rtRw' => '003/005',
+            'landmark' => 'Dekat Masjid',
+            'isDefault' => true,
+        ];
+
+        $res = $this->actingAs($this->customer, 'web')
+            ->postJson('/api/v1/me/addresses', $payload);
+
+        $res->assertStatus(201)
+            ->assertJsonPath('success', true)
+            ->assertJsonPath('data.rtRw', '003/005')
+            ->assertJsonPath('data.landmark', 'Dekat Masjid');
+
+        $addressId = $res->json('data.id');
+
+        $this->assertDatabaseHas('user_addresses', [
+            'id' => $addressId,
+            'rt_rw' => '003/005',
+            'landmark' => 'Dekat Masjid',
+        ]);
+
+        $patchRes = $this->actingAs($this->customer, 'web')
+            ->patchJson("/api/v1/me/addresses/{$addressId}", [
+                'rtRw' => '004/006',
+                'landmark' => 'Sebelah Sekolah',
+            ]);
+
+        $patchRes->assertStatus(200)
+            ->assertJsonPath('data.rtRw', '004/006')
+            ->assertJsonPath('data.landmark', 'Sebelah Sekolah');
+    }
 }

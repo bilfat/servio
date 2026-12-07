@@ -76,6 +76,8 @@ class UserAddressController extends Controller
             'district' => $request->input('district'),
             'village' => $request->input('village'),
             'postal_code' => $request->input('postalCode', $request->input('postal_code')),
+            'rt_rw' => $request->input('rtRw', $request->input('rt_rw')),
+            'landmark' => $request->input('landmark'),
             'latitude' => $request->filled('latitude') ? (float) $request->input('latitude') : null,
             'longitude' => $request->filled('longitude') ? (float) $request->input('longitude') : null,
             'is_default' => $isDefault,
@@ -128,6 +130,12 @@ class UserAddressController extends Controller
         }
         if ($request->has('postalCode') || $request->has('postal_code')) {
             $addr->postal_code = $request->input('postalCode', $request->input('postal_code'));
+        }
+        if ($request->has('rtRw') || $request->has('rt_rw')) {
+            $addr->rt_rw = $request->input('rtRw', $request->input('rt_rw'));
+        }
+        if ($request->has('landmark')) {
+            $addr->landmark = $request->input('landmark');
         }
         if ($request->has('latitude')) {
             $addr->latitude = $request->filled('latitude') ? (float) $request->input('latitude') : null;

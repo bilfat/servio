@@ -17,6 +17,8 @@ class UserProfile extends Model
         'legal_name',
         'gender',
         'birth_date',
+        'bio',
+        'emergency_contact',
         'photo_path',
         'employee_id',
         'department',

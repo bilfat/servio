@@ -125,7 +125,7 @@ class AuthController extends Controller
             $addressData = is_array($rawAddress) ? $rawAddress : (json_decode($rawAddress, true) ?: ['street_address' => (string) $rawAddress]);
         }
 
-        $user = DB::transaction(function () use ($validated, $regType, $addressData) {
+        [$user, $challenge] = DB::transaction(function () use ($validated, $regType, $addressData) {
             $user = User::create([
                 'email' => $validated['email'] ?? null,
                 'phone_e164' => $validated['phone'] ?? null,
@@ -157,7 +157,7 @@ class AuthController extends Controller
 
             // Create initial OTP challenge for account verification
             $destination = $validated['email'] ?? $validated['phone'];
-            OtpService::createChallenge($user->id, $destination, 'ACCOUNT_VERIFICATION');
+            $challenge = OtpService::createChallenge($user->id, $destination, 'ACCOUNT_VERIFICATION');
 
             AuditService::log(
                 $user->id,
@@ -175,7 +175,7 @@ class AuthController extends Controller
                 ['user_id' => $user->id, 'type' => $regType, 'status' => 'VERIFICATION_REQUIRED']
             );
 
-            return $user;
+            return [$user, $challenge];
         });
 
         $responseData = [
@@ -194,7 +194,8 @@ class AuthController extends Controller
                     'role' => $regType,
                 ],
                 'verification' => [
-                    'id' => (string) Str::uuid(),
+                    'id' => $challenge->id,
+                    'challenge_id' => $challenge->id,
                     'type' => !empty($user->email) ? 'EMAIL_VERIFICATION' : 'PHONE_VERIFICATION',
                     'destination' => $user->email ?? $user->phone_e164,
                 ],
@@ -740,11 +741,32 @@ class AuthController extends Controller
             'organizationId' => $activeAssignment?->membership?->organization_id,
         ];
 
+        $birthDateStr = $profile?->birth_date
+            ? (is_string($profile->birth_date) ? substr($profile->birth_date, 0, 10) : $profile->birth_date->format('Y-m-d'))
+            : null;
+        $personalProfile = [
+            'displayName' => $profile?->display_name ?? 'Pengguna SERVIO',
+            'legalName' => $profile?->legal_name ?? $profile?->display_name ?? 'Pengguna SERVIO',
+            'gender' => $profile?->gender,
+            'dateOfBirth' => $birthDateStr,
+            'bio' => $profile?->bio,
+            'emergency_contact' => $profile?->emergency_contact,
+            'emergencyContact' => $profile?->emergency_contact,
+            'avatar' => $profile?->photo_path ?? '/brand/logo.png',
+            'address' => $profile?->address_json,
+            'address_json' => $profile?->address_json,
+        ];
+
         $userObj = [
             'id' => $user->id,
             'fullName' => $profile?->display_name ?? 'Pengguna SERVIO',
             'email' => $user->email,
             'phone' => $user->phone_e164,
+            'bio' => $profile?->bio,
+            'emergency_contact' => $profile?->emergency_contact,
+            'emergencyContact' => $profile?->emergency_contact,
+            'gender' => $profile?->gender,
+            'birth_date' => $birthDateStr,
             'status' => $user->status,
             'role' => $activeAssignment?->role?->code ?? 'CUSTOMER',
             'employeeId' => $profile?->employee_id,
@@ -756,6 +778,8 @@ class AuthController extends Controller
             'address' => $profile?->address_json,
             'address_json' => $profile?->address_json,
             'addressData' => $profile?->address_json,
+            'personal_profile' => $personalProfile,
+            'personalProfile' => $personalProfile,
             'staffOnboardingStatus' => $user->staffOnboarding?->status ?? ($user->status === 'ACTIVE' ? 'COMPLETED' : 'INVITED'),
             'staff_onboarding_status' => $user->staffOnboarding?->status ?? ($user->status === 'ACTIVE' ? 'COMPLETED' : 'INVITED'),
             'readiness' => ($user->status === 'ACTIVE' && in_array($user->staffOnboarding?->status ?? ($user->status === 'ACTIVE' ? 'COMPLETED' : 'INVITED'), ['COMPLETED', 'OPERATIONAL_READY'])) ? 'READY' : 'NOT_READY',
@@ -892,6 +916,11 @@ class AuthController extends Controller
             'fullName' => $profile?->display_name ?? 'Pengguna SERVIO',
             'email' => $user->email,
             'phone' => $user->phone_e164,
+            'bio' => $profile?->bio,
+            'emergency_contact' => $profile?->emergency_contact,
+            'emergencyContact' => $profile?->emergency_contact,
+            'gender' => $profile?->gender,
+            'birth_date' => $birthDateStr,
             'status' => $user->status,
             'role' => $activeAssignment?->role?->code ?? 'CUSTOMER',
             'employeeId' => $profile?->employee_id,
@@ -901,6 +930,8 @@ class AuthController extends Controller
             'address' => $profile?->address_json,
             'address_json' => $profile?->address_json,
             'addressData' => $profile?->address_json,
+            'personal_profile' => $personalProfile,
+            'personalProfile' => $personalProfile,
             'emailVerified' => $user->email_verified_at !== null,
             'phoneVerified' => $user->phone_verified_at !== null,
             'staffOnboardingStatus' => $staffStatus,

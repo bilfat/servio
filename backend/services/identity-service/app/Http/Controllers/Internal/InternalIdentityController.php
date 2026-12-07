@@ -24,7 +24,7 @@ class InternalIdentityController extends Controller
 
         $session = AuthSession::where('session_id', $validated['session_reference'])
             ->whereNull('revoked_at')
-            ->with(['user', 'activeRoleAssignment.role'])
+            ->with(['user.profile', 'activeRoleAssignment.role'])
             ->first();
 
         if (!$session || !$session->user || $session->user->status === 'SUSPENDED' || $session->user->status === 'DEACTIVATED') {
@@ -45,6 +45,8 @@ class InternalIdentityController extends Controller
             'data' => [
                 'active' => true,
                 'user_id' => $session->user_id,
+                'name' => $session->user->profile?->display_name ?? 'Pengguna SERVIO',
+                'avatar' => $session->user->profile?->photo_path,
                 'role_code' => $roleCode,
                 'role_assignment_id' => $session->active_role_assignment_id,
                 'organization_id' => $session->active_organization_id,

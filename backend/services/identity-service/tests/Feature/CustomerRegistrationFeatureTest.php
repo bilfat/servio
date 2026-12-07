@@ -177,4 +177,123 @@ class CustomerRegistrationFeatureTest extends TestCase
                 'code' => 'IDENTITY_NIK_PERMANENTLY_LOCKED',
             ]);
     }
+
+    public function test_customer_becomes_active_immediately_after_otp_without_nik_and_receives_real_challenge_id(): void
+    {
+        $email = 'opsib_cust_' . uniqid() . '@example.com';
+        $password = 'Password123!';
+
+        $regResponse = $this->postJson('/api/v1/auth/register', [
+            'name' => 'Siti Aminah',
+            'email' => $email,
+            'phone' => '+628127777' . rand(1000, 9999),
+            'password' => $password,
+            'registration_type' => 'CUSTOMER',
+        ]);
+
+        $regResponse->assertStatus(201)
+            ->assertJson([
+                'success' => true,
+                'code' => 'IDENTITY_REGISTRATION_CREATED',
+            ]);
+
+        $challengeId = $regResponse->json('data.verification.id');
+        $this->assertNotEmpty($challengeId);
+        $this->assertSame($challengeId, $regResponse->json('data.verification.challenge_id'));
+
+        $challenge = OtpChallenge::find($challengeId);
+        $this->assertNotNull($challenge);
+
+        $challenge->otp_hmac = OtpService::hmacOtp('123456', $email);
+        $challenge->save();
+
+        $verifyResponse = $this->postJson("/api/v1/otp/challenges/{$challengeId}/verify", [
+            'code' => '123456',
+            'identifier' => $email,
+        ]);
+
+        $verifyResponse->assertStatus(200)
+            ->assertJson([
+                'success' => true,
+                'code' => 'IDENTITY_OTP_VERIFIED',
+                'data' => [
+                    'verified' => true,
+                    'account_status' => 'ACTIVE',
+                    'next_step' => 'CUSTOMER_ACTIVE',
+                ],
+            ]);
+
+        $this->assertDatabaseHas('users', [
+            'email' => $email,
+            'status' => 'ACTIVE',
+        ]);
+
+        $loginResponse = $this->postJson('/api/v1/auth/login', [
+            'identifier' => $email,
+            'password' => $password,
+        ]);
+
+        $loginResponse->assertStatus(200)
+            ->assertJson([
+                'success' => true,
+                'code' => 'IDENTITY_LOGIN_SUCCESS',
+            ]);
+        $this->assertNotEmpty($loginResponse->json('data.token'));
+    }
+
+    public function test_customer_can_update_profile_bio_gender_birthdate_and_emergency_contact(): void
+    {
+        $user = User::where('email', 'customer@servio.id')->firstOrFail();
+        $auth = $this->authenticateAs($user, 'CUSTOMER');
+
+        $updateResponse = $this->withHeaders($auth['headers'])
+            ->patchJson('/api/v1/profiles/me', [
+                'display_name' => 'Pelanggan Opsi B',
+                'bio' => 'Pelanggan setia layanan servis rumah tangga.',
+                'gender' => 'FEMALE',
+                'birth_date' => '1995-08-17',
+                'emergency_contact' => '+6281199887766',
+            ]);
+
+        $updateResponse->assertStatus(200)
+            ->assertJson([
+                'success' => true,
+                'code' => 'IDENTITY_PROFILE_UPDATED',
+                'data' => [
+                    'name' => 'Pelanggan Opsi B',
+                    'bio' => 'Pelanggan setia layanan servis rumah tangga.',
+                    'gender' => 'FEMALE',
+                    'birth_date' => '1995-08-17',
+                    'emergency_contact' => '+6281199887766',
+                    'emergencyContact' => '+6281199887766',
+                ],
+            ]);
+
+        $getResponse = $this->withHeaders($auth['headers'])
+            ->getJson('/api/v1/profiles/me');
+
+        $getResponse->assertStatus(200)
+            ->assertJson([
+                'success' => true,
+                'data' => [
+                    'name' => 'Pelanggan Opsi B',
+                    'bio' => 'Pelanggan setia layanan servis rumah tangga.',
+                    'gender' => 'FEMALE',
+                    'birth_date' => '1995-08-17',
+                    'emergency_contact' => '+6281199887766',
+                    'emergencyContact' => '+6281199887766',
+                ],
+            ]);
+
+        $nikRejectResponse = $this->withHeaders($auth['headers'])
+            ->patchJson('/api/v1/profiles/me', [
+                'nik' => '3201011234567890',
+            ]);
+
+        $nikRejectResponse->assertStatus(422)
+            ->assertJson([
+                'success' => false,
+                'code' => 'IDENTITY_NIK_IMMUTABLE_FIELD',
+            ]);
+    }
 }

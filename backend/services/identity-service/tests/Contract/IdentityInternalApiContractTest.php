@@ -58,6 +58,8 @@ class IdentityInternalApiContractTest extends TestCase
                 'data' => [
                     'active' => true,
                     'user_id' => $user->id,
+                    'name' => $user->profile?->display_name ?? 'Pengguna SERVIO',
+                    'avatar' => $user->profile?->photo_path,
                 ],
             ]);
     }

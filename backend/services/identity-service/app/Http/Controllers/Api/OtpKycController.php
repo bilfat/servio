@@ -3,11 +3,14 @@
 namespace App\Http\Controllers\Api;
 
 use App\Http\Controllers\Controller;
+use App\Models\BusinessApplication;
 use App\Models\IdentityDocument;
 use App\Models\IdentityVerificationRequest;
 use App\Models\OtpChallenge;
+use App\Models\RoleAssignment;
 use App\Models\User;
 use App\Models\UserNikRecord;
+use App\Models\UserProfile;
 use App\Services\AuditService;
 use App\Services\OtpService;
 use App\Services\OutboxService;
@@ -110,10 +113,15 @@ class OtpKycController extends Controller
         $targetUser = null;
 
         // If purpose was ACCOUNT_VERIFICATION, mark user's email/phone verified
-        if ($challenge->user_id && $challenge->purpose === 'ACCOUNT_VERIFICATION') {
-            $targetUser = User::find($challenge->user_id);
+        if ($challenge->purpose === 'ACCOUNT_VERIFICATION') {
+            if ($challenge->user_id) {
+                $targetUser = User::find($challenge->user_id);
+            } elseif ($identifier) {
+                $targetUser = User::where('email', $identifier)->orWhere('phone_e164', $identifier)->first();
+            }
+
             if ($targetUser) {
-                if ($targetUser->status === 'VERIFICATION_REQUIRED' && $targetUser->created_at < now()->subHour()) {
+                if ($challenge->user_id && $targetUser->status === 'VERIFICATION_REQUIRED' && $targetUser->created_at < now()->subHour()) {
                     DB::transaction(function () use ($targetUser) {
                         UserProfile::where('user_id', $targetUser->id)->delete();
                         RoleAssignment::where('user_id', $targetUser->id)->delete();
@@ -126,44 +134,7 @@ class OtpKycController extends Controller
                     );
                 }
 
-                if ($targetUser->email) {
-                    $targetUser->email_verified_at = now();
-                }
-                if ($targetUser->phone_e164) {
-                    $targetUser->phone_verified_at = now();
-                }
-
-                // CR-01: Customer activates when email OTP is verified AND NIK 16 digit format is valid
-                $hasValidNik = UserNikRecord::where('user_id', $targetUser->id)->exists();
-
-                if ($hasValidNik) {
-                    $targetUser->status = 'ACTIVE';
-                }
-
-                $targetUser->save();
-
-                OutboxService::publish(
-                    'user',
-                    $targetUser->id,
-                    'identity.user.contact_verified.v1',
-                    ['user_id' => $targetUser->id, 'status' => $targetUser->status]
-                );
-            }
-        } elseif (!$challenge->user_id && $challenge->purpose === 'ACCOUNT_VERIFICATION' && $identifier) {
-            $targetUser = User::where('email', $identifier)->orWhere('phone_e164', $identifier)->first();
-            if ($targetUser) {
-                if ($targetUser->email) {
-                    $targetUser->email_verified_at = now();
-                }
-                if ($targetUser->phone_e164) {
-                    $targetUser->phone_verified_at = now();
-                }
-
-                $hasValidNik = UserNikRecord::where('user_id', $targetUser->id)->exists();
-                if ($hasValidNik) {
-                    $targetUser->status = 'ACTIVE';
-                }
-                $targetUser->save();
+                $this->activateVerifiedAccount($targetUser);
             }
         }
 
@@ -700,6 +671,37 @@ class OtpKycController extends Controller
                 'address_json' => $refreshedUser->profile?->address_json,
             ], 'IDENTITY_CUSTOMER_NIK_FORMAT_VALID', 201);
         });
+    }
+
+    /**
+     * Mark contact verified and activate customer accounts immediately after OTP (Opsi B)
+     * without requiring NIK beforehand.
+     */
+    private function activateVerifiedAccount(User $targetUser): void
+    {
+        if ($targetUser->email) {
+            $targetUser->email_verified_at = now();
+        }
+        if ($targetUser->phone_e164) {
+            $targetUser->phone_verified_at = now();
+        }
+
+        $isCustomerApplicant = $targetUser->hasRole('CUSTOMER')
+            || !BusinessApplication::where('applicant_user_id', $targetUser->id)->exists();
+        $hasValidNik = UserNikRecord::where('user_id', $targetUser->id)->exists();
+
+        if ($isCustomerApplicant || $hasValidNik) {
+            $targetUser->status = 'ACTIVE';
+        }
+
+        $targetUser->save();
+
+        OutboxService::publish(
+            'user',
+            $targetUser->id,
+            'identity.user.contact_verified.v1',
+            ['user_id' => $targetUser->id, 'status' => $targetUser->status]
+        );
     }
 
     private function formatVerificationView(IdentityVerificationRequest $v, bool $isStaff = false): array
