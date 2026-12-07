@@ -5,6 +5,7 @@ namespace Tests\Feature;
 use App\Models\Role;
 use App\Models\RoleAssignment;
 use App\Models\User;
+use App\Models\UserFavorite;
 use App\Models\UserProfile;
 use Illuminate\Foundation\Testing\DatabaseTransactions;
 use Illuminate\Support\Facades\DB;
@@ -276,5 +277,134 @@ class CustomerFavoritesFeatureTest extends TestCase
             ->assertJsonPath('code', 'IDENTITY_FAVORITE_NOT_FOUND');
 
         $this->assertDatabaseHas('user_favorites', ['id' => $ownerFavId]);
+    }
+
+    public function test_explicit_null_snake_case_keys_fall_back_to_camel_case(): void
+    {
+        $res = $this->actingAs($this->customer, 'web')
+            ->postJson('/api/v1/me/favorites', [
+                'target_type' => null,
+                'targetType' => 'SERVICE',
+                'target_id' => null,
+                'targetId' => 'svc-null-fallback-01',
+                'title' => 'Layanan Fallback CamelCase',
+                'partner_name' => null,
+                'partnerName' => 'Mitra Fallback',
+                'price_idr' => null,
+                'priceIdr' => 75000,
+                'default_mode' => null,
+                'defaultMode' => 'PICKUP',
+                'technician_name' => null,
+                'technicianName' => 'Teknisi Budi',
+                'last_booked_date' => null,
+                'lastBookedDate' => '2026-12-05',
+            ]);
+
+        $res->assertStatus(201)
+            ->assertJsonPath('data.favorite.target_type', 'SERVICE')
+            ->assertJsonPath('data.favorite.target_id', 'svc-null-fallback-01')
+            ->assertJsonPath('data.favorite.partner_name', 'Mitra Fallback')
+            ->assertJsonPath('data.favorite.price_idr', 75000)
+            ->assertJsonPath('data.favorite.default_mode', 'PICKUP')
+            ->assertJsonPath('data.favorite.technician_name', 'Teknisi Budi')
+            ->assertJsonPath('data.favorite.last_booked_date', '2026-12-05');
+
+        $listRes = $this->actingAs($this->customer, 'web')
+            ->getJson('/api/v1/me/favorites?targetType=SERVICE');
+
+        $listRes->assertStatus(200)
+            ->assertJsonCount(1, 'data.items')
+            ->assertJsonPath('data.items.0.target_id', 'svc-null-fallback-01');
+    }
+
+    public function test_concurrent_duplicate_insert_race_is_handled_gracefully_in_store_and_toggle(): void
+    {
+        $injectedStoreRace = false;
+        UserFavorite::creating(function (UserFavorite $model) use (&$injectedStoreRace): void {
+            if ($injectedStoreRace || $model->target_id !== 'svc-race-store-01') {
+                return;
+            }
+            $injectedStoreRace = true;
+            DB::table('user_favorites')->insert([
+                'id' => (string) Str::orderedUuid(),
+                'user_id' => $model->user_id,
+                'target_type' => $model->target_type,
+                'target_id' => $model->target_id,
+                'title' => 'Concurrent Winner Title',
+                'price_idr' => 10000,
+                'created_at' => now()->format('Y-m-d H:i:s.u'),
+                'updated_at' => now()->format('Y-m-d H:i:s.u'),
+            ]);
+        });
+
+        try {
+            $storeRes = $this->actingAs($this->customer, 'web')
+                ->postJson('/api/v1/me/favorites', [
+                    'target_type' => 'SERVICE',
+                    'target_id' => 'svc-race-store-01',
+                    'title' => 'Store Caller Title',
+                    'price_idr' => 55000,
+                ]);
+
+            $storeRes->assertStatus(200)
+                ->assertJsonPath('success', true)
+                ->assertJsonPath('code', 'IDENTITY_FAVORITE_SAVED')
+                ->assertJsonPath('data.favorite.title', 'Store Caller Title')
+                ->assertJsonPath('data.favorite.price_idr', 55000);
+
+            $this->assertTrue($injectedStoreRace);
+            $this->assertEquals(
+                1,
+                DB::table('user_favorites')
+                    ->where('user_id', $this->customer->id)
+                    ->where('target_type', 'SERVICE')
+                    ->where('target_id', 'svc-race-store-01')
+                    ->count()
+            );
+
+            $injectedToggleRace = false;
+            UserFavorite::creating(function (UserFavorite $model) use (&$injectedToggleRace): void {
+                if ($injectedToggleRace || $model->target_id !== 'prd-race-toggle-01') {
+                    return;
+                }
+                $injectedToggleRace = true;
+                DB::table('user_favorites')->insert([
+                    'id' => (string) Str::orderedUuid(),
+                    'user_id' => $model->user_id,
+                    'target_type' => $model->target_type,
+                    'target_id' => $model->target_id,
+                    'title' => 'Toggle Winner Product',
+                    'price_idr' => 30000,
+                    'created_at' => now()->format('Y-m-d H:i:s.u'),
+                    'updated_at' => now()->format('Y-m-d H:i:s.u'),
+                ]);
+            });
+
+            $toggleRes = $this->actingAs($this->customer, 'web')
+                ->postJson('/api/v1/me/favorites/toggle', [
+                    'target_type' => 'PRODUCT',
+                    'target_id' => 'prd-race-toggle-01',
+                    'title' => 'Toggle Winner Product',
+                    'price_idr' => 30000,
+                ]);
+
+            $toggleRes->assertStatus(200)
+                ->assertJsonPath('success', true)
+                ->assertJsonPath('code', 'IDENTITY_FAVORITE_TOGGLED')
+                ->assertJsonPath('data.favorited', true)
+                ->assertJsonPath('data.favorite.target_id', 'prd-race-toggle-01');
+
+            $this->assertTrue($injectedToggleRace);
+            $this->assertEquals(
+                1,
+                DB::table('user_favorites')
+                    ->where('user_id', $this->customer->id)
+                    ->where('target_type', 'PRODUCT')
+                    ->where('target_id', 'prd-race-toggle-01')
+                    ->count()
+            );
+        } finally {
+            UserFavorite::flushEventListeners();
+        }
     }
 }

@@ -5,6 +5,7 @@ namespace App\Http\Controllers\Api;
 use App\Http\Controllers\Controller;
 use App\Models\UserFavorite;
 use App\Support\ApiResponse;
+use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
@@ -61,11 +62,7 @@ class UserFavoriteController extends Controller
             return $errorResponse;
         }
 
-        $existing = UserFavorite::where('user_id', $user->id)
-            ->where('target_type', $validated['target_type'])
-            ->where('target_id', $validated['target_id'])
-            ->first();
-
+        $existing = $this->findByTarget((string) $user->id, $validated['target_type'], $validated['target_id']);
         if ($existing) {
             $existing->update($this->buildSnapshotAttributes($validated));
 
@@ -76,13 +73,34 @@ class UserFavoriteController extends Controller
             );
         }
 
-        $favorite = $this->createFavorite((string) $user->id, $validated);
+        try {
+            $favorite = $this->createFavorite((string) $user->id, $validated);
 
-        return ApiResponse::success(
-            ['favorite' => $favorite->toApiArray()],
-            'IDENTITY_FAVORITE_SAVED',
-            201
-        );
+            return ApiResponse::success(
+                ['favorite' => $favorite->toApiArray()],
+                'IDENTITY_FAVORITE_SAVED',
+                201
+            );
+        } catch (UniqueConstraintViolationException) {
+            $winner = $this->findByTarget((string) $user->id, $validated['target_type'], $validated['target_id']);
+            if (!$winner) {
+                $favorite = $this->createFavorite((string) $user->id, $validated);
+
+                return ApiResponse::success(
+                    ['favorite' => $favorite->toApiArray()],
+                    'IDENTITY_FAVORITE_SAVED',
+                    201
+                );
+            }
+
+            $winner->update($this->buildSnapshotAttributes($validated));
+
+            return ApiResponse::success(
+                ['favorite' => $winner->fresh()->toApiArray()],
+                'IDENTITY_FAVORITE_SAVED',
+                200
+            );
+        }
     }
 
     /**
@@ -100,11 +118,7 @@ class UserFavoriteController extends Controller
             return $errorResponse;
         }
 
-        $existing = UserFavorite::where('user_id', $user->id)
-            ->where('target_type', $validated['target_type'])
-            ->where('target_id', $validated['target_id'])
-            ->first();
-
+        $existing = $this->findByTarget((string) $user->id, $validated['target_type'], $validated['target_id']);
         if ($existing) {
             $existing->delete();
 
@@ -115,13 +129,31 @@ class UserFavoriteController extends Controller
             );
         }
 
-        $favorite = $this->createFavorite((string) $user->id, $validated);
+        try {
+            $favorite = $this->createFavorite((string) $user->id, $validated);
 
-        return ApiResponse::success(
-            ['favorited' => true, 'favorite' => $favorite->toApiArray()],
-            'IDENTITY_FAVORITE_TOGGLED',
-            201
-        );
+            return ApiResponse::success(
+                ['favorited' => true, 'favorite' => $favorite->toApiArray()],
+                'IDENTITY_FAVORITE_TOGGLED',
+                201
+            );
+        } catch (UniqueConstraintViolationException) {
+            // Concurrent double-tap created the row first; resolve cleanly without 500.
+            $winner = $this->findByTarget((string) $user->id, $validated['target_type'], $validated['target_id']);
+            if (!$winner) {
+                return ApiResponse::success(
+                    ['favorited' => false, 'favorite' => null],
+                    'IDENTITY_FAVORITE_TOGGLED',
+                    200
+                );
+            }
+
+            return ApiResponse::success(
+                ['favorited' => true, 'favorite' => $winner->toApiArray()],
+                'IDENTITY_FAVORITE_TOGGLED',
+                200
+            );
+        }
     }
 
     /**
@@ -181,13 +213,24 @@ class UserFavoriteController extends Controller
     }
 
     /**
+     * Find a favorite scoped by user and composite target key.
+     */
+    private function findByTarget(string $userId, string $targetType, string $targetId): ?UserFavorite
+    {
+        return UserFavorite::where('user_id', $userId)
+            ->where('target_type', $targetType)
+            ->where('target_id', $targetId)
+            ->first();
+    }
+
+    /**
      * Validate optional target_type query parameter.
      *
      * @return array{0: ?string, 1: ?JsonResponse}
      */
     private function validateTargetTypeQuery(Request $request): array
     {
-        $targetType = $request->query('target_type', $request->query('targetType'));
+        $targetType = $request->query('target_type') ?? $request->query('targetType');
         if ($targetType === null || $targetType === '') {
             return [null, null];
         }
@@ -220,16 +263,16 @@ class UserFavoriteController extends Controller
     private function validateFavoriteRequest(Request $request): array
     {
         $input = [
-            'target_type' => $request->input('target_type', $request->input('targetType')),
-            'target_id' => $request->input('target_id', $request->input('targetId')),
+            'target_type' => $request->input('target_type') ?? $request->input('targetType'),
+            'target_id' => $request->input('target_id') ?? $request->input('targetId'),
             'title' => $request->input('title'),
-            'partner_name' => $request->input('partner_name', $request->input('partnerName')),
-            'price_idr' => $request->input('price_idr', $request->input('priceIdr')),
+            'partner_name' => $request->input('partner_name') ?? $request->input('partnerName'),
+            'price_idr' => $request->input('price_idr') ?? $request->input('priceIdr'),
             'rating' => $request->input('rating'),
-            'default_mode' => $request->input('default_mode', $request->input('defaultMode')),
-            'technician_name' => $request->input('technician_name', $request->input('technicianName')),
-            'last_booked_date' => $request->input('last_booked_date', $request->input('lastBookedDate')),
-            'metadata' => $request->input('metadata', $request->input('metadata_json')),
+            'default_mode' => $request->input('default_mode') ?? $request->input('defaultMode'),
+            'technician_name' => $request->input('technician_name') ?? $request->input('technicianName'),
+            'last_booked_date' => $request->input('last_booked_date') ?? $request->input('lastBookedDate'),
+            'metadata' => $request->input('metadata') ?? $request->input('metadata_json'),
         ];
 
         $validator = Validator::make($input, [
