@@ -1,4 +1,4 @@
-# Script to run all 9 SERVIO Microservices + Laravel Reverb WebSocket in background (Hidden)
+# Script to run all 10 SERVIO Microservices + Laravel Reverb WebSocket in background (Hidden)
 
 $services = @(
     @{ Name = "Identity Service (Modul 01)"; Dir = "backend\services\identity-service"; Port = 8001 },
@@ -9,7 +9,8 @@ $services = @(
     @{ Name = "Finance Service (Modul 06)"; Dir = "backend\services\finance-service"; Port = 8006 },
     @{ Name = "Order Jasa Service (Modul 05B)"; Dir = "backend\services\order-jasa-service"; Port = 8007 },
     @{ Name = "After-Sales Service (Modul 07)"; Dir = "backend\services\after-sales-service"; Port = 8008 },
-    @{ Name = "Chat & Messaging Service (Modul Chat)"; Dir = "backend\services\chat-service"; Port = 8009 }
+    @{ Name = "Chat & Messaging Service (Modul Chat)"; Dir = "backend\services\chat-service"; Port = 8009 },
+    @{ Name = "Notification Service (Modul 10)"; Dir = "backend\services\notification-service"; Port = 8010 }
 )
 
 $repoRoot = $PSScriptRoot
@@ -39,8 +40,8 @@ if (-not $mysqlConn) {
     }
 }
 
-Write-Host "Stopping any existing processes on ports 8001-8009 and 8089..." -ForegroundColor Yellow
-$allPorts = @(8001, 8002, 8003, 8004, 8005, 8006, 8007, 8008, 8009, 8089)
+Write-Host "Stopping any existing processes on ports 8001-8010 and 8089..." -ForegroundColor Yellow
+$allPorts = @(8001, 8002, 8003, 8004, 8005, 8006, 8007, 8008, 8009, 8010, 8089)
 foreach ($port in $allPorts) {
     $conns = Get-NetTCPConnection -LocalPort $port -ErrorAction SilentlyContinue
     if ($conns) {
@@ -56,7 +57,7 @@ foreach ($port in $allPorts) {
 
 Start-Sleep -Seconds 1
 
-Write-Host "`nStarting all 9 microservices in background (hidden)..." -ForegroundColor Cyan
+Write-Host "`nStarting all 10 microservices in background (hidden)..." -ForegroundColor Cyan
 $opcacheFlags = @(
     "-d", "zend_extension=opcache",
     "-d", "opcache.enable=1",
@@ -152,7 +153,7 @@ if ($mysqlConn) {
     Write-Host (" [OFFLINE] " + "MySQL Database (MariaDB / XAMPP)".PadRight(35) + " Port: 3306 FAILED") -ForegroundColor Red
 }
 
-# 2. 9 Microservices Check
+# 2. 10 Microservices Check
 foreach ($svc in $services) {
     $port = $svc.Port
     $conns = Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction SilentlyContinue
@@ -190,7 +191,7 @@ if ($reverbConn) {
 
 Write-Host "========================================================"
 if ($allListening) {
-    Write-Host "SUCCESS: MySQL + 9 Microservice + WebSocket Reverb aktif di latar belakang!`n" -ForegroundColor Green
+    Write-Host "SUCCESS: MySQL + 10 Microservice + WebSocket Reverb aktif di latar belakang!`n" -ForegroundColor Green
 } else {
     Write-Host "Periksa log di folder scratch\logs\ untuk detail error.`n" -ForegroundColor Yellow
 }

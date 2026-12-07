@@ -11,6 +11,7 @@ $services = @(
     @{ Name = "Order Jasa Service (Modul 05B)"; Port = 8007 },
     @{ Name = "After-Sales Service (Modul 07)"; Port = 8008 },
     @{ Name = "Chat & Messaging Service"; Port = 8009 },
+    @{ Name = "Notification Service (Modul 10)"; Port = 8010 },
     @{ Name = "Laravel Reverb WebSocket Server"; Port = 8089 },
     @{ Name = "Next.js Frontend"; Port = 3000 }
 )

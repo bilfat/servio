@@ -1,7 +1,7 @@
 # Script to stop all running SERVIO Microservices + Reverb WebSocket
 
-$ports = @(8001, 8002, 8003, 8004, 8005, 8006, 8007, 8008, 8009, 8089)
-Write-Host "Menghentikan seluruh microservice SERVIO (Port 8001-8009 & 8089)..." -ForegroundColor Yellow
+$ports = @(8001, 8002, 8003, 8004, 8005, 8006, 8007, 8008, 8009, 8010, 8089)
+Write-Host "Menghentikan seluruh microservice SERVIO (Port 8001-8010 & 8089)..." -ForegroundColor Yellow
 
 $stoppedCount = 0
 foreach ($port in $ports) {
