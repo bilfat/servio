@@ -214,6 +214,12 @@ Route::prefix('v1')->group(function () {
         Route::match(['patch', 'put'], '/me/addresses/{id}', [\App\Http\Controllers\Api\UserAddressController::class, 'update']);
         Route::delete('/me/addresses/{id}', [\App\Http\Controllers\Api\UserAddressController::class, 'destroy']);
 
+        // Customer Favorites
+        Route::get('/me/favorites', [\App\Http\Controllers\Api\UserFavoriteController::class, 'index']);
+        Route::post('/me/favorites', [\App\Http\Controllers\Api\UserFavoriteController::class, 'store']);
+        Route::post('/me/favorites/toggle', [\App\Http\Controllers\Api\UserFavoriteController::class, 'toggle']);
+        Route::delete('/me/favorites/{id}', [\App\Http\Controllers\Api\UserFavoriteController::class, 'destroy']);
+
         // Internal Accounts & Team Endpoints
         Route::get('/internal/team', [StaffGovernanceController::class, 'listStaff']);
         Route::get('/internal/accounts', [StaffGovernanceController::class, 'listAccounts']);
