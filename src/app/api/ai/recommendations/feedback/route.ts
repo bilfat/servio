@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { handleAiCorsPreflight, withAiCors } from "@/lib/aiDiagnosis/cors";
 import { saveRecommendationFeedback } from "@/lib/aiDiagnosis/db";
-import { resolveBearerUserId } from "@/lib/aiDiagnosis/recommendations";
+import { resolveBearerAuth } from "@/lib/aiDiagnosis/recommendations";
 
 export const dynamic = "force-dynamic";
 
@@ -44,11 +44,24 @@ export async function POST(request: NextRequest) {
     }
 
     const bearerToken = extractBearerToken(request);
-    const customerUserId = bearerToken
-      ? await resolveBearerUserId(bearerToken)
-      : body && typeof body.customerUserId === "string"
-        ? body.customerUserId.trim() || null
-        : null;
+    const auth = await resolveBearerAuth(bearerToken);
+
+    if (auth.status === "INVALID") {
+      return withAiCors(
+        NextResponse.json(
+          {
+            ok: false,
+            error: "AI_REC_UNAUTHENTICATED",
+            message:
+              "Token autentikasi tidak valid atau telah kedaluwarsa. Silakan masuk kembali.",
+          },
+          { status: 401 }
+        ),
+        request
+      );
+    }
+
+    const customerUserId = auth.status === "VALID" ? auth.userId : null;
 
     const saved = await saveRecommendationFeedback({
       recommendationId,

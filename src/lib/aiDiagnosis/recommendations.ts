@@ -36,7 +36,6 @@ export interface SmartRecommendationInput {
   recentProductIds?: string[];
   favoriteTargetIds?: string[];
   bearerToken?: string;
-  customerUserId?: string | null;
   limit?: number;
   fetchImpl?: typeof fetch;
   catalogServices?: RecommendedServiceCard[];
@@ -110,42 +109,90 @@ async function fetchJsonShortTimeout(
   }
 }
 
+export type BearerAuthStatus = "NONE" | "VALID" | "INVALID" | "UNREACHABLE";
+
+export interface BearerAuthResult {
+  userId: string | null;
+  status: BearerAuthStatus;
+}
+
+/**
+ * Resolves verified customer user ID and auth status from a Bearer token
+ * via identity-service `/api/v1/auth/me`.
+ */
+export async function resolveBearerAuth(
+  bearerToken?: string | null,
+  fetchImpl: typeof fetch = fetch
+): Promise<BearerAuthResult> {
+  const token = normalizeBearerToken(bearerToken || undefined);
+  if (!token) {
+    return { userId: null, status: "NONE" };
+  }
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), ENRICHMENT_TIMEOUT_MS);
+  try {
+    const res = await fetchImpl(AUTH_ME_ENDPOINT, {
+      method: "GET",
+      headers: {
+        Accept: "application/json",
+        Authorization: `Bearer ${token}`,
+      },
+      signal: controller.signal,
+      cache: "no-store",
+    });
+
+    if (res.status === 401 || res.status === 403) {
+      return { userId: null, status: "INVALID" };
+    }
+    if (!res.ok) {
+      return { userId: null, status: "UNREACHABLE" };
+    }
+
+    const payload = await res.json().catch(() => null);
+    if (!payload || typeof payload !== "object") {
+      return { userId: null, status: "UNREACHABLE" };
+    }
+
+    const root = payload as Record<string, unknown>;
+    const data =
+      root.data && typeof root.data === "object"
+        ? (root.data as Record<string, unknown>)
+        : null;
+    const userObj =
+      (data?.user && typeof data.user === "object"
+        ? (data.user as Record<string, unknown>)
+        : null) ||
+      (root.user && typeof root.user === "object"
+        ? (root.user as Record<string, unknown>)
+        : null);
+
+    const rawId = userObj?.id ?? data?.id ?? root.id;
+    const cleanId =
+      rawId !== null && rawId !== undefined
+        ? String(rawId).trim().slice(0, 100)
+        : "";
+    if (!cleanId) {
+      return { userId: null, status: "INVALID" };
+    }
+    return { userId: cleanId, status: "VALID" };
+  } catch {
+    return { userId: null, status: "UNREACHABLE" };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 /**
  * Resolves verified customer user ID from a Bearer token via identity-service /auth/me.
- * Returns null if token is missing, invalid (401), or identity-service is unreachable.
+ * Returns null if token is missing, invalid (401/403), or identity-service is unreachable.
  */
 export async function resolveBearerUserId(
   bearerToken?: string | null,
   fetchImpl: typeof fetch = fetch
 ): Promise<string | null> {
-  const token = normalizeBearerToken(bearerToken || undefined);
-  if (!token) return null;
-
-  const payload = await fetchJsonShortTimeout(
-    fetchImpl,
-    AUTH_ME_ENDPOINT,
-    token,
-    ENRICHMENT_TIMEOUT_MS
-  );
-  if (!payload || typeof payload !== "object") return null;
-
-  const root = payload as Record<string, unknown>;
-  const data =
-    root.data && typeof root.data === "object"
-      ? (root.data as Record<string, unknown>)
-      : null;
-  const userObj =
-    (data?.user && typeof data.user === "object"
-      ? (data.user as Record<string, unknown>)
-      : null) ||
-    (root.user && typeof root.user === "object"
-      ? (root.user as Record<string, unknown>)
-      : null);
-
-  const rawId = userObj?.id ?? data?.id ?? root.id;
-  if (rawId === null || rawId === undefined) return null;
-  const cleanId = String(rawId).trim().slice(0, 100);
-  return cleanId || null;
+  const result = await resolveBearerAuth(bearerToken, fetchImpl);
+  return result.userId;
 }
 
 async function enrichCustomerContext(
@@ -665,19 +712,16 @@ export async function generateSmartRecommendations(
   const fetchFn = input.fetchImpl || fetch;
   const hasBearerToken = Boolean(normalizeBearerToken(input.bearerToken));
 
-  const [ctx, catalog, verifiedBearerUserId] = await Promise.all([
+  const [ctx, catalog, bearerAuth] = await Promise.all([
     enrichCustomerContext(input, fetchFn),
     loadCandidateCatalog(input),
     hasBearerToken
-      ? resolveBearerUserId(input.bearerToken, fetchFn)
-      : Promise.resolve(null),
+      ? resolveBearerAuth(input.bearerToken, fetchFn)
+      : Promise.resolve({ userId: null, status: "NONE" as const }),
   ]);
 
-  const effectiveCustomerUserId = hasBearerToken
-    ? verifiedBearerUserId
-    : input.customerUserId && String(input.customerUserId).trim()
-      ? String(input.customerUserId).trim()
-      : null;
+  const effectiveCustomerUserId =
+    bearerAuth.status === "VALID" ? bearerAuth.userId : null;
 
   const servicesById = new Map(catalog.services.map((s) => [s.id, s]));
   const productsById = new Map(catalog.products.map((p) => [p.id, p]));

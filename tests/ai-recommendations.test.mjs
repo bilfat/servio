@@ -700,18 +700,216 @@ test("Bearer user scoping: resolves /api/v1/auth/me on feedback + recommendation
   }
 });
 
+test("Security: rejects untrusted body.customerUserId spoofing & rejects explicit invalid Bearer on feedback with 401", async () => {
+  const { NextRequest } = await import("next/server");
+  const recFeedbackRoute = await import("@/app/api/ai/recommendations/feedback/route");
+  const recRoute = await import("@/app/api/ai/recommendations/route");
+  const { getRecommendationFeedbackMap, saveRecommendationFeedback } = await import(
+    "@/lib/aiDiagnosis/db"
+  );
+  const { generateSmartRecommendations, resolveBearerAuth } = await import(
+    "@/lib/aiDiagnosis/recommendations"
+  );
+
+  const victimRecId = `rec-svc-${SAMPLE_SERVICES[0].id}`;
+  const victimSecondRecId = `rec-svc-${SAMPLE_SERVICES[1].id}`;
+  const origin = "http://localhost:8081";
+
+  // Seed victim-id's private feedback on victimSecondRecId
+  await saveRecommendationFeedback({
+    recommendationId: victimSecondRecId,
+    isHelpful: true,
+    customerUserId: "victim-id",
+  });
+
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = async (url, init = {}) => {
+    const targetUrl = String(url);
+    const authHeader =
+      init?.headers && typeof init.headers === "object"
+        ? init.headers.Authorization || init.headers.authorization || ""
+        : "";
+
+    if (targetUrl.startsWith("http://127.0.0.1:8001/api/v1/auth/me")) {
+      if (authHeader === "Bearer valid-victim-token") {
+        return new Response(
+          JSON.stringify({ status: "success", data: { user: { id: "victim-id" } } }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        );
+      }
+      if (authHeader === "Bearer forbidden-tok") {
+        return new Response(JSON.stringify({ message: "Forbidden" }), { status: 403 });
+      }
+      if (authHeader === "Bearer server-err-tok") {
+        return new Response(JSON.stringify({ message: "Bad Gateway" }), { status: 502 });
+      }
+      return new Response(JSON.stringify({ message: "Unauthenticated" }), { status: 401 });
+    }
+
+    if (targetUrl.startsWith("http://127.0.0.1:8001/api/v1/me/favorites")) {
+      return new Response(JSON.stringify({ status: "success", data: { items: [] } }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    }
+    if (targetUrl.startsWith("http://127.0.0.1:8007/api/v1/order-jasa/orders")) {
+      return new Response(JSON.stringify({ status: "success", data: [] }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    }
+
+    return realFetch(url, init);
+  };
+
+  try {
+    // 1. resolveBearerAuth status discrimination
+    assert.deepEqual(await resolveBearerAuth(undefined, globalThis.fetch), {
+      userId: null,
+      status: "NONE",
+    });
+    assert.deepEqual(await resolveBearerAuth("valid-victim-token", globalThis.fetch), {
+      userId: "victim-id",
+      status: "VALID",
+    });
+    assert.deepEqual(await resolveBearerAuth("bad-tok", globalThis.fetch), {
+      userId: null,
+      status: "INVALID",
+    });
+    assert.deepEqual(await resolveBearerAuth("forbidden-tok", globalThis.fetch), {
+      userId: null,
+      status: "INVALID",
+    });
+    assert.deepEqual(await resolveBearerAuth("server-err-tok", globalThis.fetch), {
+      userId: null,
+      status: "UNREACHABLE",
+    });
+    assert.deepEqual(
+      await resolveBearerAuth("any-tok", async () => {
+        throw new Error("ECONNREFUSED");
+      }),
+      { userId: null, status: "UNREACHABLE" }
+    );
+
+    // 2. Unauthenticated POST /api/ai/recommendations/feedback with spoofed customerUserId="victim-id"
+    //    must NOT write to victim-id (writes to anonymous NULL scope instead).
+    const spoofWriteReq = new NextRequest(
+      "http://localhost:3000/api/ai/recommendations/feedback",
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Origin: origin },
+        body: JSON.stringify({
+          recommendationId: victimRecId,
+          isHelpful: false,
+          customerUserId: "victim-id",
+        }),
+      }
+    );
+    const spoofWriteRes = await recFeedbackRoute.POST(spoofWriteReq);
+    assert.equal(spoofWriteRes.status, 200);
+
+    const victimMapAfterSpoof = await getRecommendationFeedbackMap(
+      [victimRecId, victimSecondRecId],
+      "victim-id"
+    );
+    assert.equal(
+      Object.prototype.hasOwnProperty.call(victimMapAfterSpoof, victimRecId),
+      false,
+      "Unauthenticated spoofed customerUserId must NOT write into victim-id feedback"
+    );
+    const anonMapAfterSpoof = await getRecommendationFeedbackMap([victimRecId], null);
+    assert.equal(anonMapAfterSpoof[victimRecId], false);
+
+    // 3. Unauthenticated POST /api/ai/recommendations with spoofed customerUserId="victim-id"
+    //    and direct generateSmartRecommendations({ customerUserId: "victim-id" }) must NOT read victim-id's feedback.
+    const prevKey = process.env.GEMINI_API_KEY;
+    delete process.env.GEMINI_API_KEY;
+    try {
+      const directResult = await generateSmartRecommendations({
+        customerUserId: "victim-id",
+        limit: 3,
+        catalogServices: SAMPLE_SERVICES,
+        catalogProducts: SAMPLE_PRODUCTS,
+      });
+      const directTarget = directResult.items.find((i) => i.id === victimSecondRecId);
+      assert.ok(directTarget, "Expected second service recommendation");
+      assert.equal(
+        directTarget.feedback,
+        null,
+        "Direct generateSmartRecommendations without verified Bearer must not read victim-id feedback"
+      );
+
+      const postRecRes = await recRoute.POST(
+        new NextRequest("http://localhost:3000/api/ai/recommendations", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", Origin: origin },
+          body: JSON.stringify({
+            customerUserId: "victim-id",
+            limit: 4,
+          }),
+        })
+      );
+      assert.equal(postRecRes.status, 200);
+      const postRecJson = await postRecRes.json();
+      const spoofReadItem = postRecJson.items.find((i) => i.id === victimSecondRecId);
+      if (spoofReadItem) {
+        assert.notEqual(
+          spoofReadItem.feedback,
+          true,
+          "Unauthenticated POST /api/ai/recommendations must not hydrate victim-id feedback"
+        );
+      }
+    } finally {
+      if (prevKey === undefined) delete process.env.GEMINI_API_KEY;
+      else process.env.GEMINI_API_KEY = prevKey;
+    }
+
+    // 4. Explicit invalid Bearer token on POST /api/ai/recommendations/feedback returns HTTP 401 with CORS
+    const invalidBearerReq = new NextRequest(
+      "http://localhost:3000/api/ai/recommendations/feedback",
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Origin: origin,
+          Authorization: "Bearer expired-invalid-tok",
+        },
+        body: JSON.stringify({
+          recommendationId: victimSecondRecId,
+          isHelpful: false,
+        }),
+      }
+    );
+    const invalidBearerRes = await recFeedbackRoute.POST(invalidBearerReq);
+    assert.equal(invalidBearerRes.status, 401);
+    assert.equal(invalidBearerRes.headers.get("Access-Control-Allow-Origin"), origin);
+    const invalidBearerJson = await invalidBearerRes.json();
+    assert.equal(invalidBearerJson.ok, false);
+    assert.equal(invalidBearerJson.error, "AI_REC_UNAUTHENTICATED");
+
+    // Verify neither anonymous NULL nor victim-id was mutated by the rejected 401 request
+    const anonSecondMap = await getRecommendationFeedbackMap([victimSecondRecId], null);
+    assert.equal(Object.prototype.hasOwnProperty.call(anonSecondMap, victimSecondRecId), false);
+    const victimMapFinal = await getRecommendationFeedbackMap([victimSecondRecId], "victim-id");
+    assert.equal(victimMapFinal[victimSecondRecId], true);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
+
 test.after(async () => {
   try {
     const { closeAiPool, getAiPool } = await import("@/lib/aiDiagnosis/db");
     try {
       const pool = await getAiPool();
       await pool.query(
-        "DELETE FROM ai_recommendation_feedback WHERE recommendation_id IN (?, ?) OR customer_user_id IN (?, ?)",
+        "DELETE FROM ai_recommendation_feedback WHERE recommendation_id IN (?, ?) OR customer_user_id IN (?, ?, ?)",
         [
           `rec-svc-${SAMPLE_SERVICES[0].id}`,
           `rec-svc-${SAMPLE_SERVICES[1].id}`,
           "user-auth-42",
           "spoofed-user-99",
+          "victim-id",
         ]
       );
     } catch {

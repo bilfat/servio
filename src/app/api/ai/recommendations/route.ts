@@ -76,10 +76,6 @@ export async function POST(request: NextRequest) {
       recentServiceIds: parseOptionalStringArray(payload.recentServiceIds),
       recentProductIds: parseOptionalStringArray(payload.recentProductIds),
       favoriteTargetIds: parseOptionalStringArray(payload.favoriteTargetIds),
-      customerUserId:
-        typeof payload.customerUserId === "string"
-          ? payload.customerUserId.trim() || null
-          : null,
       limit: Number.isFinite(rawLimit) ? rawLimit : undefined,
       bearerToken,
     });
