@@ -30,6 +30,10 @@ return Application::configure(basePath: dirname(__DIR__))
         ]);
 
         $middleware->statefulApi();
+        $middleware->encryptCookies(except: [
+            'servio_session',
+            'servio_token',
+        ]);
 
         $middleware->validateCsrfTokens(except: [
             'internal/*',

@@ -16,6 +16,7 @@ Route::prefix('v1/order-jasa')->group(function () {
 
     // 2. Customer & Shared order read routes
     Route::middleware(['order_jasa.auth', 'order_jasa.role:CUSTOMER,PROVIDER,SERVICE_PROVIDER,WORKER,TECHNICIAN,WORKER_TECHNICIAN,ADMIN_OPERATIONS,ADMIN,FINANCE'])->group(function () {
+        Route::get('/logbook', [CustomerOrderController::class, 'logbook']);
         Route::get('/orders', [CustomerOrderController::class, 'index']);
         Route::get('/orders/{id}', [CustomerOrderController::class, 'show']);
         Route::get('/orders/{id}/timeline', [CustomerOrderController::class, 'timeline']);

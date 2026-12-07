@@ -32,6 +32,14 @@ class AuthenticateFinanceActor
         // Any request providing Actor / User headers MUST provide a valid X-Gateway-Key.
         // If not provided or mismatched, reject immediately with 403 untrusted context!
         if ($userId !== null || $role !== null) {
+            if (app()->environment('production') && !empty($providedGatewayKey) && str_starts_with((string) $providedGatewayKey, 'test_')) {
+                return ApiResponse::error(
+                    'FINANCE_UNTRUSTED_GATEWAY_CONTEXT',
+                    'Kunci gateway pengujian dilarang di lingkungan produksi.',
+                    403
+                );
+            }
+
             $isGatewayTrusted = !empty($expectedGatewayKey)
                 && !empty($providedGatewayKey)
                 && hash_equals((string) $expectedGatewayKey, (string) $providedGatewayKey);
@@ -66,7 +74,9 @@ class AuthenticateFinanceActor
 
         // 2. Cookie or Bearer token fallback via Identity introspection
         if (!$actor) {
-            $sessionRef = $request->cookie('servio_session') ?: $request->bearerToken();
+            $sessionRef = $request->cookie('servio_session')
+                ?: $request->cookie('servio_token')
+                ?: $request->bearerToken();
             if ($sessionRef) {
                 $sessionData = $this->identityClient->introspectSession($sessionRef, [
                     'ip' => $request->ip(),
@@ -74,14 +84,25 @@ class AuthenticateFinanceActor
                 ]);
 
                 if ($sessionData && !empty($sessionData['active'])) {
+                    $resolvedRole = strtoupper(trim((string) ($sessionData['role_code'] ?? 'GUEST')));
+                    $resolvedOrgId = !empty($sessionData['organization_id']) ? (string) $sessionData['organization_id'] : null;
+                    $orgIsActive = array_key_exists('organization_is_active', $sessionData) && $sessionData['organization_is_active'] !== null
+                        ? filter_var($sessionData['organization_is_active'], FILTER_VALIDATE_BOOLEAN)
+                        : ($resolvedOrgId !== null);
+                    $memberIsActive = array_key_exists('membership_is_active', $sessionData) && $sessionData['membership_is_active'] !== null
+                        ? filter_var($sessionData['membership_is_active'], FILTER_VALIDATE_BOOLEAN)
+                        : ($resolvedOrgId !== null);
+
                     $actor = new AuthenticatedActor(
                         id: $sessionData['user_id'] ?? null,
-                        role: strtoupper($sessionData['role_code'] ?? 'GUEST'),
-                        organizationId: $sessionData['organization_id'] ?? null,
-                        organizationType: strtoupper($sessionData['role_code'] ?? '') === 'MERCHANT' ? 'MERCHANT' : null,
+                        role: $resolvedRole,
+                        organizationId: $resolvedOrgId,
+                        organizationType: $resolvedRole === 'MERCHANT' ? 'MERCHANT' : null,
                         roleAssignmentId: $sessionData['role_assignment_id'] ?? null,
                         authzVersion: (int) ($sessionData['authz_version'] ?? 1),
                         isGuest: false,
+                        organizationIsActive: $orgIsActive,
+                        membershipIsActive: $memberIsActive,
                         permissions: (array) ($sessionData['permissions'] ?? [])
                     );
                 }

@@ -85,6 +85,7 @@ class IdentityServiceClient
         try {
             $response = Http::timeout($this->timeout)
                 ->withHeaders([
+                    'X-Internal-Service-Key' => (string) $this->internalKey,
                     'Authorization' => 'Bearer ' . $this->internalKey,
                     'X-Request-ID' => request()->header('X-Request-ID', (string) \Illuminate\Support\Str::uuid()),
                 ])
@@ -128,6 +129,7 @@ class IdentityServiceClient
         try {
             $response = Http::timeout($this->timeout)
                 ->withHeaders([
+                    'X-Internal-Service-Key' => (string) $this->internalKey,
                     'Authorization' => 'Bearer ' . $this->internalKey,
                     'X-Request-ID' => request()->header('X-Request-ID', (string) \Illuminate\Support\Str::uuid()),
                 ])
@@ -171,6 +173,7 @@ class IdentityServiceClient
         try {
             $response = Http::timeout($this->timeout)
                 ->withHeaders([
+                    'X-Internal-Service-Key' => (string) $this->internalKey,
                     'Authorization' => 'Bearer ' . $this->internalKey,
                 ])
                 ->get("{$this->baseUrl}/internal/v1/organizations/{$organizationId}/status");
@@ -195,6 +198,7 @@ class IdentityServiceClient
         try {
             $response = Http::timeout($this->timeout)
                 ->withHeaders([
+                    'X-Internal-Service-Key' => (string) $this->internalKey,
                     'Authorization' => 'Bearer ' . $this->internalKey,
                 ])
                 ->get("{$this->baseUrl}/internal/v1/organizations/{$organizationId}/public-profile");
