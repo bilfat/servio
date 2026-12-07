@@ -157,6 +157,16 @@ test("recommendations.ts: Gemini mocked personalization + Bearer enrichment + st
       const targetUrl = String(url);
       observedCalls.push({ url: targetUrl, headers: init.headers || {} });
 
+      if (targetUrl.startsWith("http://127.0.0.1:8001/api/v1/auth/me")) {
+        return new Response(
+          JSON.stringify({
+            status: "success",
+            data: { user: { id: "cust-001" } },
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        );
+      }
+
       if (targetUrl.startsWith("http://127.0.0.1:8001/api/v1/me/favorites")) {
         return new Response(
           JSON.stringify({
@@ -488,14 +498,222 @@ test("recommendations feedback persistence + API route handlers + CORS on all /a
   assert.equal(diagJson.ok, true);
 });
 
+test("recommendations.ts: partial Gemini grounding (1 valid + 1 hallucinated at limit=3) backfills to 3 grounded items", async () => {
+  const prevKey = process.env.GEMINI_API_KEY;
+  process.env.GEMINI_API_KEY = "test-gemini-key-backfill";
+
+  try {
+    const { generateSmartRecommendations } = await import("@/lib/aiDiagnosis/recommendations");
+
+    const mockFetch = async (url) => {
+      if (String(url).includes("generativelanguage.googleapis.com")) {
+        return new Response(
+          JSON.stringify({
+            candidates: [
+              {
+                content: {
+                  role: "model",
+                  parts: [
+                    {
+                      text: JSON.stringify({
+                        items: [
+                          {
+                            assetName: "AC Split",
+                            title: "Cuci AC Terjadwal",
+                            rationale: "Menjaga performa unit AC.",
+                            estimatedSavingsIdr: 50000,
+                            linkedServiceId: "svc-ac-1",
+                            linkedProductId: null,
+                            targetType: "SERVICE",
+                            category: "AC & Pendingin",
+                          },
+                          {
+                            assetName: "Fiktif",
+                            title: "Layanan Fiktif",
+                            rationale: "Tidak ada di katalog.",
+                            estimatedSavingsIdr: 10000,
+                            linkedServiceId: "svc-hallucinated-999",
+                            linkedProductId: null,
+                            targetType: "SERVICE",
+                            category: "Fiktif",
+                          },
+                        ],
+                      }),
+                    },
+                  ],
+                },
+              },
+            ],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        );
+      }
+      throw new Error(`Unexpected fetch URL: ${url}`);
+    };
+
+    const result = await generateSmartRecommendations({
+      city: "Jakarta",
+      limit: 3,
+      fetchImpl: mockFetch,
+      catalogServices: SAMPLE_SERVICES,
+      catalogProducts: SAMPLE_PRODUCTS,
+    });
+
+    assert.equal(result.ok, true);
+    assert.equal(result.providerMode, "GEMINI");
+    assert.equal(result.items.length, 3);
+    assert.equal(result.items[0].linkedServiceId, "svc-ac-1");
+    assert.ok(!result.items.some((i) => i.linkedServiceId === "svc-hallucinated-999"));
+    assert.ok(result.items.some((i) => i.linkedServiceId === "svc-listrik-1"));
+    assert.ok(result.items.some((i) => i.linkedProductId === "prd-filter-1"));
+  } finally {
+    if (prevKey === undefined) delete process.env.GEMINI_API_KEY;
+    else process.env.GEMINI_API_KEY = prevKey;
+  }
+});
+
+test("Bearer user scoping: resolves /api/v1/auth/me on feedback + recommendations and prevents anonymous NULL bleed", async () => {
+  const { NextRequest } = await import("next/server");
+  const recFeedbackRoute = await import("@/app/api/ai/recommendations/feedback/route");
+  const recRoute = await import("@/app/api/ai/recommendations/route");
+  const { getRecommendationFeedbackMap, saveRecommendationFeedback } = await import(
+    "@/lib/aiDiagnosis/db"
+  );
+  const { generateSmartRecommendations } = await import("@/lib/aiDiagnosis/recommendations");
+
+  const anonRecId = `rec-svc-${SAMPLE_SERVICES[0].id}`;
+  const authRecId = `rec-svc-${SAMPLE_SERVICES[1].id}`;
+
+  // Seed anonymous (NULL) feedback on svc-ac-1
+  await saveRecommendationFeedback({
+    recommendationId: anonRecId,
+    isHelpful: false,
+    customerUserId: null,
+  });
+
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = async (url, init = {}) => {
+    const targetUrl = String(url);
+    const authHeader =
+      init?.headers && typeof init.headers === "object"
+        ? init.headers.Authorization || init.headers.authorization || ""
+        : "";
+
+    if (targetUrl.startsWith("http://127.0.0.1:8001/api/v1/auth/me")) {
+      if (authHeader === "Bearer valid-tok-42") {
+        return new Response(
+          JSON.stringify({
+            status: "success",
+            data: { user: { id: "user-auth-42" } },
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        );
+      }
+      return new Response(JSON.stringify({ message: "Unauthenticated" }), { status: 401 });
+    }
+
+    if (targetUrl.startsWith("http://127.0.0.1:8001/api/v1/me/favorites")) {
+      return new Response(
+        JSON.stringify({ status: "success", data: { items: [] } }),
+        { status: 200, headers: { "Content-Type": "application/json" } }
+      );
+    }
+
+    if (targetUrl.startsWith("http://127.0.0.1:8007/api/v1/order-jasa/orders")) {
+      return new Response(
+        JSON.stringify({ status: "success", data: [] }),
+        { status: 200, headers: { "Content-Type": "application/json" } }
+      );
+    }
+
+    return realFetch(url, init);
+  };
+
+  try {
+    // Authenticated customer sends Bearer token + untrusted spoofed customerUserId in body
+    const fbReq = new NextRequest("http://localhost:3000/api/ai/recommendations/feedback", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: "Bearer valid-tok-42",
+      },
+      body: JSON.stringify({
+        recommendationId: authRecId,
+        isHelpful: true,
+        customerUserId: "spoofed-user-99",
+      }),
+    });
+    const fbRes = await recFeedbackRoute.POST(fbReq);
+    assert.equal(fbRes.status, 200);
+
+    // Verified user-auth-42 gets ONLY their own feedback; anonymous NULL on anonRecId MUST NOT bleed
+    const authMap = await getRecommendationFeedbackMap([anonRecId, authRecId], "user-auth-42");
+    assert.equal(authMap[authRecId], true);
+    assert.equal(
+      Object.prototype.hasOwnProperty.call(authMap, anonRecId),
+      false,
+      "Anonymous NULL feedback must not bleed into authenticated user map"
+    );
+
+    // Spoofed user ID in body must NOT have received the feedback
+    const spoofMap = await getRecommendationFeedbackMap([authRecId], "spoofed-user-99");
+    assert.equal(Object.prototype.hasOwnProperty.call(spoofMap, authRecId), false);
+
+    // Anonymous map still has anonRecId = false
+    const anonMap = await getRecommendationFeedbackMap([anonRecId, authRecId], null);
+    assert.equal(anonMap[anonRecId], false);
+    assert.equal(Object.prototype.hasOwnProperty.call(anonMap, authRecId), false);
+
+    // generateSmartRecommendations with bearerToken resolves user-auth-42 and scopes feedback
+    const prevKey = process.env.GEMINI_API_KEY;
+    delete process.env.GEMINI_API_KEY;
+    try {
+      const recResult = await generateSmartRecommendations({
+        bearerToken: "valid-tok-42",
+        limit: 3,
+        catalogServices: SAMPLE_SERVICES,
+        catalogProducts: SAMPLE_PRODUCTS,
+      });
+      const acItem = recResult.items.find((i) => i.id === anonRecId);
+      const listrikItem = recResult.items.find((i) => i.id === authRecId);
+      assert.ok(acItem, "Expected AC item");
+      assert.ok(listrikItem, "Expected Listrik item");
+      assert.equal(acItem.feedback, null, "Anonymous feedback must not bleed into Bearer user");
+      assert.equal(listrikItem.feedback, true, "Authenticated user feedback must hydrate");
+
+      // Also verify GET /api/ai/recommendations accepts Bearer cleanly
+      const getRes = await recRoute.GET(
+        new NextRequest("http://localhost:3000/api/ai/recommendations?city=Jakarta&limit=2", {
+          method: "GET",
+          headers: { Authorization: "Bearer valid-tok-42" },
+        })
+      );
+      assert.equal(getRes.status, 200);
+      const getJson = await getRes.json();
+      assert.equal(getJson.ok, true);
+    } finally {
+      if (prevKey === undefined) delete process.env.GEMINI_API_KEY;
+      else process.env.GEMINI_API_KEY = prevKey;
+    }
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
+
 test.after(async () => {
   try {
     const { closeAiPool, getAiPool } = await import("@/lib/aiDiagnosis/db");
     try {
       const pool = await getAiPool();
-      await pool.query("DELETE FROM ai_recommendation_feedback WHERE recommendation_id = ?", [
-        `rec-svc-${SAMPLE_SERVICES[0].id}`,
-      ]);
+      await pool.query(
+        "DELETE FROM ai_recommendation_feedback WHERE recommendation_id IN (?, ?) OR customer_user_id IN (?, ?)",
+        [
+          `rec-svc-${SAMPLE_SERVICES[0].id}`,
+          `rec-svc-${SAMPLE_SERVICES[1].id}`,
+          "user-auth-42",
+          "spoofed-user-99",
+        ]
+      );
     } catch {
       // Ignore if MySQL is unavailable in isolated test env
     }

@@ -10,6 +10,7 @@ import type {
   RecommendedServiceCard,
 } from "./types";
 
+const AUTH_ME_ENDPOINT = "http://127.0.0.1:8001/api/v1/auth/me";
 const FAVORITES_ENDPOINT = "http://127.0.0.1:8001/api/v1/me/favorites";
 const ORDERS_ENDPOINT = "http://127.0.0.1:8007/api/v1/order-jasa/orders?limit=5";
 const ENRICHMENT_TIMEOUT_MS = 1200;
@@ -109,6 +110,44 @@ async function fetchJsonShortTimeout(
   }
 }
 
+/**
+ * Resolves verified customer user ID from a Bearer token via identity-service /auth/me.
+ * Returns null if token is missing, invalid (401), or identity-service is unreachable.
+ */
+export async function resolveBearerUserId(
+  bearerToken?: string | null,
+  fetchImpl: typeof fetch = fetch
+): Promise<string | null> {
+  const token = normalizeBearerToken(bearerToken || undefined);
+  if (!token) return null;
+
+  const payload = await fetchJsonShortTimeout(
+    fetchImpl,
+    AUTH_ME_ENDPOINT,
+    token,
+    ENRICHMENT_TIMEOUT_MS
+  );
+  if (!payload || typeof payload !== "object") return null;
+
+  const root = payload as Record<string, unknown>;
+  const data =
+    root.data && typeof root.data === "object"
+      ? (root.data as Record<string, unknown>)
+      : null;
+  const userObj =
+    (data?.user && typeof data.user === "object"
+      ? (data.user as Record<string, unknown>)
+      : null) ||
+    (root.user && typeof root.user === "object"
+      ? (root.user as Record<string, unknown>)
+      : null);
+
+  const rawId = userObj?.id ?? data?.id ?? root.id;
+  if (rawId === null || rawId === undefined) return null;
+  const cleanId = String(rawId).trim().slice(0, 100);
+  return cleanId || null;
+}
+
 async function enrichCustomerContext(
   input: SmartRecommendationInput,
   fetchFn: typeof fetch
@@ -206,34 +245,53 @@ async function loadCandidateCatalog(input: SmartRecommendationInput): Promise<{
     };
   }
 
+  const [svcRes, prodRes] = await Promise.all([
+    searchServicesFromDb({ query: "", limit: 30 }),
+    searchProductsFromDb({ query: "", limit: 30 }),
+  ]);
+
   const query = String(input.symptoms || "").trim();
   if (!query) {
-    const [svcRes, prodRes] = await Promise.all([
-      searchServicesFromDb({ query: "", limit: 20 }),
-      searchProductsFromDb({ query: "", limit: 20 }),
-    ]);
     return { services: svcRes.items, products: prodRes.items };
   }
 
-  const [matchedSvc, allSvc, matchedProd, allProd] = await Promise.all([
-    searchServicesFromDb({ query, limit: 10 }),
-    searchServicesFromDb({ query: "", limit: 15 }),
-    searchProductsFromDb({ query, limit: 10 }),
-    searchProductsFromDb({ query: "", limit: 15 }),
-  ]);
+  const tokens = query
+    .toLowerCase()
+    .split(/\s+/)
+    .map((t) => t.trim())
+    .filter((t) => t.length >= 2);
 
-  const svcMap = new Map<string, RecommendedServiceCard>();
-  for (const s of [...matchedSvc.items, ...allSvc.items]) {
-    if (!svcMap.has(s.id)) svcMap.set(s.id, s);
+  if (tokens.length === 0) {
+    return { services: svcRes.items, products: prodRes.items };
   }
-  const prodMap = new Map<string, RecommendedProductCard>();
-  for (const p of [...matchedProd.items, ...allProd.items]) {
-    if (!prodMap.has(p.id)) prodMap.set(p.id, p);
-  }
+
+  const sortedServices = [...svcRes.items].sort((a, b) => {
+    const scoreA = scoreCatalogTokens(
+      `${a.title} ${a.description || ""} ${a.categoryName} ${a.subcategoryName}`,
+      tokens
+    );
+    const scoreB = scoreCatalogTokens(
+      `${b.title} ${b.description || ""} ${b.categoryName} ${b.subcategoryName}`,
+      tokens
+    );
+    return scoreB - scoreA;
+  });
+
+  const sortedProducts = [...prodRes.items].sort((a, b) => {
+    const scoreA = scoreCatalogTokens(
+      `${a.name} ${a.brandName} ${a.description || ""} ${a.categoryName}`,
+      tokens
+    );
+    const scoreB = scoreCatalogTokens(
+      `${b.name} ${b.brandName} ${b.description || ""} ${b.categoryName}`,
+      tokens
+    );
+    return scoreB - scoreA;
+  });
 
   return {
-    services: Array.from(svcMap.values()),
-    products: Array.from(prodMap.values()),
+    services: sortedServices,
+    products: sortedProducts,
   };
 }
 
@@ -605,11 +663,21 @@ export async function generateSmartRecommendations(
 ): Promise<SmartRecommendationResult> {
   const limit = Math.min(Math.max(Number(input.limit || 4), 1), 10);
   const fetchFn = input.fetchImpl || fetch;
+  const hasBearerToken = Boolean(normalizeBearerToken(input.bearerToken));
 
-  const [ctx, catalog] = await Promise.all([
+  const [ctx, catalog, verifiedBearerUserId] = await Promise.all([
     enrichCustomerContext(input, fetchFn),
     loadCandidateCatalog(input),
+    hasBearerToken
+      ? resolveBearerUserId(input.bearerToken, fetchFn)
+      : Promise.resolve(null),
   ]);
+
+  const effectiveCustomerUserId = hasBearerToken
+    ? verifiedBearerUserId
+    : input.customerUserId && String(input.customerUserId).trim()
+      ? String(input.customerUserId).trim()
+      : null;
 
   const servicesById = new Map(catalog.services.map((s) => [s.id, s]));
   const productsById = new Map(catalog.products.map((p) => [p.id, p]));
@@ -655,7 +723,46 @@ export async function generateSmartRecommendations(
 
       if (grounded.length > 0) {
         providerMode = "GEMINI";
-        items = grounded;
+        items = [...grounded];
+
+        if (items.length < limit) {
+          const seenIds = new Set(items.map((i) => i.id));
+          const seenSvcIds = new Set(
+            items.map((i) => i.linkedServiceId).filter(Boolean)
+          );
+          const seenProdIds = new Set(
+            items.map((i) => i.linkedProductId).filter(Boolean)
+          );
+
+          const backfillCandidates = buildRuleFallbackRecommendations({
+            ctx,
+            services: catalog.services,
+            products: catalog.products,
+            limit: limit + items.length,
+          });
+
+          for (const candidate of backfillCandidates) {
+            if (items.length >= limit) break;
+            if (seenIds.has(candidate.id)) continue;
+            if (
+              candidate.linkedServiceId &&
+              seenSvcIds.has(candidate.linkedServiceId)
+            ) {
+              continue;
+            }
+            if (
+              candidate.linkedProductId &&
+              seenProdIds.has(candidate.linkedProductId)
+            ) {
+              continue;
+            }
+
+            seenIds.add(candidate.id);
+            if (candidate.linkedServiceId) seenSvcIds.add(candidate.linkedServiceId);
+            if (candidate.linkedProductId) seenProdIds.add(candidate.linkedProductId);
+            items.push(candidate);
+          }
+        }
       }
     }
   }
@@ -672,7 +779,7 @@ export async function generateSmartRecommendations(
 
   const feedbackMap = await getRecommendationFeedbackMap(
     items.map((item) => item.id),
-    input.customerUserId
+    effectiveCustomerUserId
   );
 
   items = items.map((item) => ({

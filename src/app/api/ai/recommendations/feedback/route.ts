@@ -1,8 +1,15 @@
 import { NextRequest, NextResponse } from "next/server";
 import { handleAiCorsPreflight, withAiCors } from "@/lib/aiDiagnosis/cors";
 import { saveRecommendationFeedback } from "@/lib/aiDiagnosis/db";
+import { resolveBearerUserId } from "@/lib/aiDiagnosis/recommendations";
 
 export const dynamic = "force-dynamic";
+
+function extractBearerToken(request: NextRequest): string | undefined {
+  const authHeader = request.headers.get("authorization") || "";
+  const match = authHeader.match(/^Bearer\s+(.+)$/i);
+  return match?.[1]?.trim() || undefined;
+}
 
 export async function OPTIONS(request: NextRequest) {
   return handleAiCorsPreflight(request);
@@ -36,8 +43,10 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    const customerUserId =
-      body && typeof body.customerUserId === "string"
+    const bearerToken = extractBearerToken(request);
+    const customerUserId = bearerToken
+      ? await resolveBearerUserId(bearerToken)
+      : body && typeof body.customerUserId === "string"
         ? body.customerUserId.trim() || null
         : null;
 

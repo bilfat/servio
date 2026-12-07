@@ -713,8 +713,8 @@ export async function getRecommendationFeedbackMap(
         SELECT recommendation_id, is_helpful
         FROM ai_recommendation_feedback
         WHERE recommendation_id IN (${placeholders})
-          AND (customer_user_id IS NULL OR customer_user_id = ?)
-        ORDER BY CASE WHEN customer_user_id = ? THEN 1 ELSE 0 END ASC, updated_at ASC
+          AND customer_user_id = ?
+        ORDER BY updated_at ASC
       `
       : `
         SELECT recommendation_id, is_helpful
@@ -724,9 +724,7 @@ export async function getRecommendationFeedbackMap(
         ORDER BY updated_at ASC
       `;
 
-    const queryParams = cleanUserId
-      ? [...cleanIds, cleanUserId, cleanUserId]
-      : cleanIds;
+    const queryParams = cleanUserId ? [...cleanIds, cleanUserId] : cleanIds;
     const [rows] = await pool.query<mysql.RowDataPacket[]>(sql, queryParams);
 
     const out: Record<string, boolean> = {};
@@ -738,10 +736,9 @@ export async function getRecommendationFeedbackMap(
     const store = getRecFeedbackFallbackStore();
     const out: Record<string, boolean> = {};
     for (const id of cleanIds) {
-      if (cleanUserId && store.has(`${id}::${cleanUserId}`)) {
-        out[id] = Boolean(store.get(`${id}::${cleanUserId}`));
-      } else if (store.has(`${id}::ANON`)) {
-        out[id] = Boolean(store.get(`${id}::ANON`));
+      const key = cleanUserId ? `${id}::${cleanUserId}` : `${id}::ANON`;
+      if (store.has(key)) {
+        out[id] = Boolean(store.get(key));
       }
     }
     return out;
