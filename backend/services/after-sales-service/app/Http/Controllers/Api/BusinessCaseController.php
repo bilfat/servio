@@ -6,6 +6,7 @@ namespace App\Http\Controllers\Api;
 
 use App\Domain\AfterSales\Cases\CaseService;
 use App\Domain\AfterSales\Decisions\DecisionService;
+use App\Domain\AfterSales\Notifications\NotificationClient;
 use App\Domain\AfterSales\Resolutions\ResolutionService;
 use App\Domain\AfterSales\Returns\PhysicalReturnService;
 use App\Support\ApiResponse;
@@ -20,7 +21,8 @@ class BusinessCaseController
         private readonly CaseService $caseService,
         private readonly DecisionService $decisionService,
         private readonly ResolutionService $resolutionService,
-        private readonly PhysicalReturnService $returnService
+        private readonly PhysicalReturnService $returnService,
+        private readonly NotificationClient $notificationClient
     ) {}
 
     public function index(Request $request): JsonResponse
@@ -416,6 +418,23 @@ class BusinessCaseController
 
                 return $case->load(['items', 'evidence', 'events', 'returnInstruction', 'returnShipment', 'returnReceipt', 'returnInspection', 'externalRefs', 'resolution']);
             });
+
+            $this->notificationClient->dispatch(
+                recipientUserId: (string) $case->customer_id,
+                recipientRole: 'CUSTOMER',
+                category: 'WARRANTY',
+                eventType: 'after_sales.replacement.shipped',
+                title: 'Unit Pengganti Telah Dikirim',
+                summary: "Unit pengganti untuk kasus {$case->case_number} telah dikirim melalui {$validated['courier_name']}.",
+                targetRoute: "/warranties/{$case->id}",
+                badgeLabel: 'Dikirim',
+                metadata: [
+                    'case_id' => $case->id,
+                    'case_number' => $case->case_number,
+                    'courier_name' => $validated['courier_name'],
+                ],
+                dedupKey: "after_sales:{$case->id}:replacement_shipped",
+            );
 
             return ApiResponse::success($case, 200, 'Unit pengganti baru berhasil dikirim via ' . $validated['courier_name'] . '.');
         } catch (\Illuminate\Auth\Access\AuthorizationException $e) {

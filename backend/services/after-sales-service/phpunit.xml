@@ -41,8 +41,11 @@
         <env name="FINANCE_INTERNAL_BASE_URL" value="http://127.0.0.1:8006"/>
         <env name="ORDER_JASA_INTERNAL_BASE_URL" value="http://127.0.0.1:8007"/>
         <env name="AFTER_SALES_INTERNAL_BASE_URL" value="http://127.0.0.1:8008"/>
+        <env name="NOTIFICATION_INTERNAL_BASE_URL" value="http://127.0.0.1:8010"/>
         <env name="AFTER_SALES_GATEWAY_KEY" value="test_only_gateway_key_isolated_07"/>
         <env name="AFTER_SALES_INTERNAL_SERVICE_KEY" value="test_only_internal_key_isolated_07"/>
+        <env name="NOTIFICATION_INTERNAL_SERVICE_KEY" value="test_only_internal_key_isolated_07"/>
+        <env name="NOTIFICATION_TIMEOUT_MS" value="2000"/>
     </php>
 </phpunit>
 

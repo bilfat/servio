@@ -7,6 +7,7 @@ namespace App\Http\Controllers;
 use App\Models\ServiceOrder;
 use App\Services\CompletionAndSettlementService;
 use App\Services\FinanceEventIngestionService;
+use App\Services\NotificationClient;
 use App\Support\ApiResponse;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -16,6 +17,7 @@ class InternalOrderJasaController
     public function __construct(
         private readonly FinanceEventIngestionService $financeEventService,
         private readonly CompletionAndSettlementService $completionService,
+        private readonly NotificationClient $notificationClient,
     ) {}
 
     /**
@@ -156,6 +158,23 @@ class InternalOrderJasaController
                 'scheduled_date' => $scheduledDate,
                 'notes' => $validated['notes'] ?? null,
             ]);
+
+            $this->notificationClient->dispatch(
+                recipientUserId: (string) $job->customer_id,
+                recipientRole: 'CUSTOMER',
+                category: 'WARRANTY',
+                eventType: 'order_jasa.warranty_job.created',
+                title: 'Jadwal Pengerjaan Garansi Dibuat',
+                summary: "Teknisi {$job->worker_name} telah dijadwalkan untuk perbaikan garansi Anda ({$job->scheduled_date}).",
+                targetRoute: '/warranties',
+                badgeLabel: 'Garansi',
+                metadata: [
+                    'warranty_job_id' => $job->id,
+                    'case_id' => $job->case_id,
+                    'source_order_id' => $job->source_order_id,
+                ],
+                dedupKey: "order_jasa:warranty:{$job->id}:created",
+            );
 
             return ApiResponse::success($job, 201);
         } catch (\Illuminate\Database\QueryException $e) {

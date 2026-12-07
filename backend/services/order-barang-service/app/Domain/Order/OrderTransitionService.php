@@ -103,29 +103,103 @@ class OrderTransitionService
             return $lockedOrder->fresh(['delivery', 'cancellationRequests']);
         });
 
-        // Trigger Outbox Dispatcher post-commit to deliver finance.order_completed.v1 to Finance 06 immediately
-        if ($newStatus === Order::STATUS_COMPLETED) {
-            $maxSafeLevel = app()->runningUnitTests() ? 1 : 0;
-            if (DB::transactionLevel() <= $maxSafeLevel) {
+        $postCommit = function () use ($result, $newStatus): void {
+            if ($newStatus === Order::STATUS_COMPLETED) {
                 try {
                     app(\App\Domain\Integration\OutboxDispatcherService::class)->dispatchPendingEvents();
                 } catch (\Throwable $e) {
                     \Illuminate\Support\Facades\Log::warning("OrderTransitionService: Outbox dispatch deferred: " . $e->getMessage());
                 }
                 $this->notifyAfterSalesOrderCompleted($result);
-            } else {
-                DB::afterCommit(function () use ($result) {
-                    try {
-                        app(\App\Domain\Integration\OutboxDispatcherService::class)->dispatchPendingEvents();
-                    } catch (\Throwable $e) {
-                        \Illuminate\Support\Facades\Log::warning("OrderTransitionService: Outbox afterCommit dispatch deferred: " . $e->getMessage());
-                    }
-                    $this->notifyAfterSalesOrderCompleted($result);
-                });
             }
+
+            $this->dispatchOrderStatusNotification($result, $newStatus);
+        };
+
+        $maxSafeLevel = app()->runningUnitTests() ? 1 : 0;
+        if (DB::transactionLevel() <= $maxSafeLevel) {
+            $postCommit();
+        } else {
+            DB::afterCommit($postCommit);
         }
 
         return $result;
+    }
+
+    private function dispatchOrderStatusNotification(Order $order, string $toStatus): void
+    {
+        if (empty($order->customer_id)) {
+            return;
+        }
+
+        $map = [
+            Order::STATUS_CONFIRMED => [
+                'title' => 'Pesanan Barang Dikonfirmasi',
+                'summary' => "Pesanan {$order->order_number} telah dikonfirmasi oleh penjual.",
+                'target_route' => "/orders/products/{$order->id}",
+                'badge_label' => null,
+            ],
+            Order::STATUS_PROCESSING => [
+                'title' => 'Pesanan Sedang Diproses',
+                'summary' => "Pesanan {$order->order_number} sedang disiapkan oleh penjual.",
+                'target_route' => "/orders/products/{$order->id}",
+                'badge_label' => null,
+            ],
+            Order::STATUS_PACKED => [
+                'title' => 'Pesanan Sudah Dikemas',
+                'summary' => "Pesanan {$order->order_number} sudah dikemas dan siap dikirim.",
+                'target_route' => "/orders/products/{$order->id}",
+                'badge_label' => null,
+            ],
+            Order::STATUS_DELIVERING => [
+                'title' => 'Paket Sedang Dikirim',
+                'summary' => "Paket untuk pesanan {$order->order_number} sedang dalam pengiriman.",
+                'target_route' => "/tracking/shipment/{$order->id}",
+                'badge_label' => 'Dikirim',
+            ],
+            Order::STATUS_DELIVERED => [
+                'title' => 'Paket Telah Tiba',
+                'summary' => "Paket untuk pesanan {$order->order_number} telah tiba. Silakan konfirmasi penerimaan.",
+                'target_route' => "/orders/products/{$order->id}",
+                'badge_label' => 'Konfirmasi',
+            ],
+            Order::STATUS_COMPLETED => [
+                'title' => 'Pesanan Barang Selesai',
+                'summary' => "Pesanan {$order->order_number} telah selesai. Yuk beri ulasan!",
+                'target_route' => "/reviews/{$order->id}",
+                'badge_label' => null,
+            ],
+            Order::STATUS_CANCELLED => [
+                'title' => 'Pesanan Barang Dibatalkan',
+                'summary' => "Pesanan {$order->order_number} telah dibatalkan.",
+                'target_route' => "/orders/products/{$order->id}",
+                'badge_label' => null,
+            ],
+        ];
+
+        if (!isset($map[$toStatus])) {
+            return;
+        }
+
+        $spec = $map[$toStatus];
+
+        app(\App\Domain\Integration\NotificationClient::class)->dispatch([
+            'recipient_user_id' => (string) $order->customer_id,
+            'recipient_role' => 'CUSTOMER',
+            'category' => 'ORDER',
+            'event_type' => 'ORDER_' . $toStatus,
+            'source_service' => 'order-barang-service',
+            'dedup_key' => substr("05a:{$order->id}:{$toStatus}", 0, 160),
+            'title' => $spec['title'],
+            'summary' => $spec['summary'],
+            'target_route' => $spec['target_route'],
+            'badge_label' => $spec['badge_label'],
+            'metadata' => [
+                'order_id' => (string) $order->id,
+                'order_number' => (string) ($order->order_number ?? $order->id),
+                'status' => $toStatus,
+            ],
+        ]);
     }
 
     public function notifyAfterSalesOrderCompleted(Order $order): void

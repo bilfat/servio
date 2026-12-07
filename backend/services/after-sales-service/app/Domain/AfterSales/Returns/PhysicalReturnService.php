@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Domain\AfterSales\Returns;
 
+use App\Domain\AfterSales\Notifications\NotificationClient;
 use App\Models\AfterSalesCase;
 use App\Models\CaseEvent;
 use App\Models\CaseReturnInspection;
@@ -18,6 +19,14 @@ use RuntimeException;
 
 class PhysicalReturnService
 {
+    protected NotificationClient $notificationClient;
+
+    public function __construct(
+        ?NotificationClient $notificationClient = null
+    ) {
+        $this->notificationClient = $notificationClient ?? app(NotificationClient::class);
+    }
+
     /**
      * Merchant saves return instructions (or waives physical return).
      */
@@ -85,6 +94,22 @@ class PhysicalReturnService
                     'data_json' => ['requires_physical_return' => false],
                     'occurred_at' => $now,
                 ]);
+
+                $this->notificationClient->dispatch(
+                    recipientUserId: (string) $case->customer_id,
+                    recipientRole: 'CUSTOMER',
+                    category: 'WARRANTY',
+                    eventType: 'after_sales.return.physical_waived',
+                    title: 'Barang Tidak Perlu Dikembalikan',
+                    summary: "Penjual menyetujui kasus {$case->case_number} tanpa pengembalian fisik barang.",
+                    targetRoute: "/returns/{$case->id}",
+                    badgeLabel: null,
+                    metadata: [
+                        'case_id' => $case->id,
+                        'case_number' => $case->case_number,
+                    ],
+                    dedupKey: "after_sales:{$case->id}:return_waived",
+                );
 
                 return $case->load(['items', 'evidence', 'events', 'returnInstruction', 'returnShipment', 'returnReceipt', 'returnInspection', 'shippingExpenses']);
             }
@@ -156,6 +181,23 @@ class PhysicalReturnService
                 ],
                 'occurred_at' => $now,
             ]);
+
+            $this->notificationClient->dispatch(
+                recipientUserId: (string) $case->customer_id,
+                recipientRole: 'CUSTOMER',
+                category: 'WARRANTY',
+                eventType: 'after_sales.return.instructions_issued',
+                title: 'Instruksi Pengembalian Barang Tersedia',
+                summary: "Penjual telah memberikan alamat dan instruksi pengembalian barang untuk kasus {$case->case_number}. Silakan kirim barang dan input resi.",
+                targetRoute: "/returns/{$case->id}",
+                badgeLabel: 'Perlu Aksi',
+                metadata: [
+                    'case_id' => $case->id,
+                    'case_number' => $case->case_number,
+                    'shipping_fee_payer' => $feePayer,
+                ],
+                dedupKey: "after_sales:{$case->id}:return_instructions",
+            );
 
             return $case->load(['items', 'evidence', 'events', 'returnInstruction', 'returnShipment', 'returnReceipt', 'returnInspection', 'shippingExpenses']);
         });
@@ -341,6 +383,27 @@ class PhysicalReturnService
                 'occurred_at' => now(),
             ]);
 
+            $this->notificationClient->dispatch(
+                recipientUserId: (string) $case->customer_id,
+                recipientRole: 'CUSTOMER',
+                category: 'WARRANTY',
+                eventType: $isDisputed ? 'after_sales.return.receipt_disputed' : 'after_sales.return.goods_received',
+                title: $isDisputed ? 'Kendala Penerimaan Paket Retur' : 'Barang Retur Telah Diterima',
+                summary: $isDisputed
+                    ? "Penjual melaporkan paket retur untuk kasus {$case->case_number} belum diterima."
+                    : "Barang retur untuk kasus {$case->case_number} telah diterima oleh penjual dan akan segera diperiksa.",
+                targetRoute: "/returns/{$case->id}",
+                badgeLabel: $isDisputed ? 'Perlu Aksi' : null,
+                metadata: [
+                    'case_id' => $case->id,
+                    'case_number' => $case->case_number,
+                    'is_disputed' => $isDisputed,
+                ],
+                dedupKey: $isDisputed
+                    ? "after_sales:{$case->id}:return_receipt_disputed"
+                    : "after_sales:{$case->id}:return_received",
+            );
+
             return $case->load(['items', 'evidence', 'events', 'returnInstruction', 'returnShipment', 'returnReceipt', 'returnInspection', 'shippingExpenses']);
         });
     }
@@ -449,6 +512,24 @@ class PhysicalReturnService
                 ],
                 'occurred_at' => now(),
             ]);
+
+            $this->notificationClient->dispatch(
+                recipientUserId: (string) $case->customer_id,
+                recipientRole: 'CUSTOMER',
+                category: 'WARRANTY',
+                eventType: 'after_sales.return.inspection_completed',
+                title: 'Pemeriksaan Barang Retur Selesai',
+                summary: "Hasil pemeriksaan barang retur untuk kasus {$case->case_number}: {$outcome} (Disetujui {$quantityApproved} dari {$quantityInspected} unit).",
+                targetRoute: "/returns/{$case->id}",
+                badgeLabel: $outcome === 'MISMATCH' ? 'Perlu Perhatian' : null,
+                metadata: [
+                    'case_id' => $case->id,
+                    'case_number' => $case->case_number,
+                    'inspection_outcome' => $outcome,
+                    'quantity_approved' => $quantityApproved,
+                ],
+                dedupKey: "after_sales:{$case->id}:return_inspection:{$outcome}",
+            );
 
             return $case->load(['items', 'evidence', 'events', 'returnInstruction', 'returnShipment', 'returnReceipt', 'returnInspection', 'shippingExpenses']);
         });

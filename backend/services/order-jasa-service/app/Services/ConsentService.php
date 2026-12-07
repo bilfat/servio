@@ -18,6 +18,14 @@ use Symfony\Component\HttpKernel\Exception\HttpException;
 
 class ConsentService
 {
+    private readonly NotificationClient $notificationClient;
+
+    public function __construct(
+        ?NotificationClient $notificationClient = null,
+    ) {
+        $this->notificationClient = $notificationClient ?? app(NotificationClient::class);
+    }
+
     public function recordConsent(AuthenticatedActor $actor, string $orderId, array $payload): CustomerConsent
     {
         return DB::transaction(function () use ($actor, $orderId, $payload) {
@@ -195,6 +203,29 @@ class ConsentService
                     actor: "{$actor->role}:{$actor->id}",
                     action: 'REJECT_CONSENT',
                     resource: "ServiceOrder:{$order->id}"
+                );
+            }
+
+            if ($visit->worker_id) {
+                $isApproved = ($decision === 'APPROVED');
+                $this->notificationClient->dispatch(
+                    recipientUserId: (string) $visit->worker_id,
+                    recipientRole: 'WORKER_TECHNICIAN',
+                    category: 'ORDER',
+                    eventType: $isApproved ? 'order_jasa.consent.approved' : 'order_jasa.consent.rejected',
+                    title: $isApproved ? 'Biaya Servis Disetujui Pelanggan' : 'Biaya Servis Ditolak Pelanggan',
+                    summary: $isApproved
+                        ? "Pelanggan menyetujui rincian biaya untuk pesanan {$order->order_no}. Silakan lanjutkan pengerjaan."
+                        : "Pelanggan menolak rincian biaya untuk pesanan {$order->order_no}. Pesanan dibatalkan.",
+                    targetRoute: "/worker/jobs/{$order->id}",
+                    badgeLabel: null,
+                    metadata: [
+                        'order_id' => $order->id,
+                        'order_no' => $order->order_no,
+                        'consent_id' => $consent->id,
+                        'decision' => $decision,
+                    ],
+                    dedupKey: "order_jasa:{$order->id}:consent_{$consent->id}",
                 );
             }
 

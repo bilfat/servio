@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Domain\AfterSales\Reviews;
 
 use App\Domain\AfterSales\Contracts\OrderEligibilityVerifierInterface;
+use App\Domain\AfterSales\Notifications\NotificationClient;
 use App\Models\OrderWarrantyEntitlement;
 use App\Models\OutboxEvent;
 use App\Models\ReviewEntry;
@@ -19,9 +20,14 @@ use RuntimeException;
 
 class ReviewService
 {
+    protected NotificationClient $notificationClient;
+
     public function __construct(
-        protected OrderEligibilityVerifierInterface $eligibilityVerifier
-    ) {}
+        protected OrderEligibilityVerifierInterface $eligibilityVerifier,
+        ?NotificationClient $notificationClient = null
+    ) {
+        $this->notificationClient = $notificationClient ?? app(NotificationClient::class);
+    }
 
     public function submitReview(
         string $customerId,
@@ -725,6 +731,30 @@ class ReviewService
                     'business_org_id' => $businessOrgId,
                 ],
             ]);
+
+            $customerId = (string) ($entry->submission?->customer_id ?? '');
+            $orderId = $entry->submission?->source_order_id;
+            $targetRoute = $orderId ? "/reviews/{$orderId}" : '/reviews';
+
+            if ($customerId !== '') {
+                $this->notificationClient->dispatch(
+                    recipientUserId: $customerId,
+                    recipientRole: 'CUSTOMER',
+                    category: 'WARRANTY',
+                    eventType: 'after_sales.review.replied',
+                    title: 'Ulasan Anda Mendapat Balasan',
+                    summary: 'Pelaku usaha telah membalas ulasan Anda.',
+                    targetRoute: $targetRoute,
+                    badgeLabel: 'Balasan Baru',
+                    metadata: [
+                        'review_entry_id' => $entry->id,
+                        'reply_id' => $reply->id,
+                        'order_id' => $orderId,
+                        'business_org_id' => $businessOrgId,
+                    ],
+                    dedupKey: "after_sales:review:{$entry->id}:replied",
+                );
+            }
 
             return $reply;
         });

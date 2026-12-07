@@ -2,6 +2,7 @@
 
 namespace App\Domain\Finance\Withdrawals;
 
+use App\Domain\Finance\Notifications\NotificationClient;
 use App\Models\BankDestination;
 use App\Models\FinanceAuditLog;
 use App\Models\LedgerJournal;
@@ -236,7 +237,10 @@ class WithdrawalService
             throw new HttpException(422, 'Outcome simulator hanya boleh SUCCESS atau FAILED.');
         }
 
-        return DB::transaction(function () use ($withdrawalId, $outcome, $providerEventId) {
+        $transitionedStatus = null;
+        $ownerType = null;
+
+        $withdrawal = DB::transaction(function () use ($withdrawalId, $outcome, $providerEventId, &$transitionedStatus, &$ownerType) {
             /** @var WithdrawalRequest|null $req */
             $req = WithdrawalRequest::where('id', $withdrawalId)->lockForUpdate()->first();
             if (!$req) {
@@ -258,12 +262,14 @@ class WithdrawalService
 
             /** @var SPayAccount $account */
             $account = SPayAccount::where('id', $req->spay_account_id)->lockForUpdate()->first();
+            $ownerType = $account?->owner_type;
 
             if ($outcome === 'SUCCESS') {
                 $req->update([
                     'status' => 'SUCCEEDED',
                     'completed_at' => now(),
                 ]);
+                $transitionedStatus = 'SUCCEEDED';
 
                 // Consume locked amount
                 $beforeLocked = $account->withdrawal_locked_idr;
@@ -332,6 +338,7 @@ class WithdrawalService
                     'status' => 'FAILED',
                     'failure_code' => 'MOCK_TRANSFER_REJECTED',
                 ]);
+                $transitionedStatus = 'FAILED';
 
                 $beforeLocked = $account->withdrawal_locked_idr;
                 $account->withdrawal_locked_idr -= $req->requested_amount_idr;
@@ -381,6 +388,38 @@ class WithdrawalService
 
             return $req;
         });
+
+        if ($transitionedStatus !== null && !empty($withdrawal->requested_by_user_id)) {
+            $formattedAmount = number_format((int) $withdrawal->requested_amount_idr, 0, ',', '.');
+            $isSuccess = $transitionedStatus === 'SUCCEEDED';
+            $recipientRole = match ($ownerType) {
+                'WORKER_TECHNICIAN', 'TECHNICIAN', 'SERVICE_PROVIDER' => 'WORKER_TECHNICIAN',
+                'MERCHANT_ORGANIZATION', 'MERCHANT' => 'MERCHANT',
+                default => 'CUSTOMER',
+            };
+
+            app(NotificationClient::class)->dispatchAfterCommit([
+                'recipient_user_id' => (string) $withdrawal->requested_by_user_id,
+                'recipient_role' => $recipientRole,
+                'category' => 'PAYMENT',
+                'event_type' => 'WITHDRAWAL_' . $transitionedStatus,
+                'source_service' => 'finance-service',
+                'dedup_key' => substr("06:withdrawal:{$withdrawal->id}:{$transitionedStatus}", 0, 160),
+                'title' => $isSuccess ? 'Penarikan Dana Berhasil' : 'Penarikan Dana Gagal',
+                'summary' => $isSuccess
+                    ? "Penarikan dana sebesar Rp{$formattedAmount} telah berhasil ditransfer ke rekening tujuan."
+                    : "Penarikan dana sebesar Rp{$formattedAmount} gagal diproses dan dana dikembalikan ke saldo S-Pay Anda.",
+                'target_route' => '/spay',
+                'badge_label' => $isSuccess ? 'Berhasil' : 'Gagal',
+                'metadata' => [
+                    'withdrawal_id' => (string) $withdrawal->id,
+                    'amount_idr' => (int) $withdrawal->requested_amount_idr,
+                    'status' => $transitionedStatus,
+                ],
+            ]);
+        }
+
+        return $withdrawal;
     }
 
     /**

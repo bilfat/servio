@@ -7,6 +7,7 @@ namespace App\Http\Controllers;
 use App\Contracts\FinanceServiceClientInterface;
 use App\Http\Resources\ProviderOrderResource;
 use App\Models\ServiceOrder;
+use App\Services\NotificationClient;
 use App\Services\ProviderDispatchService;
 use App\Support\ApiResponse;
 use App\Support\AuthenticatedActor;
@@ -20,6 +21,7 @@ class ProviderOrderController
     public function __construct(
         private readonly ProviderDispatchService $dispatchService,
         private readonly FinanceServiceClientInterface $financeClient,
+        private readonly NotificationClient $notificationClient,
     ) {}
 
     public function index(Request $request): JsonResponse
@@ -159,6 +161,23 @@ class ProviderOrderController
             reason: "Mitra penyedia jasa menyetujui pesanan {$order->order_no}"
         );
 
+        $this->notificationClient->dispatch(
+            recipientUserId: (string) $order->customer_id,
+            recipientRole: 'CUSTOMER',
+            category: 'ORDER',
+            eventType: 'order_jasa.provider.accepted',
+            title: 'Pesanan Jasa Diterima Penyedia',
+            summary: "Pesanan jasa {$order->order_no} telah diterima oleh penyedia jasa.",
+            targetRoute: "/orders/{$order->id}",
+            badgeLabel: null,
+            metadata: [
+                'order_id' => $order->id,
+                'order_no' => $order->order_no,
+                'provider_org_id' => $order->provider_org_id,
+            ],
+            dedupKey: "order_jasa:{$order->id}:provider_accepted",
+        );
+
         return ApiResponse::success(
             new ProviderOrderResource($order->fresh(['booking.activeAssignment.attempt', 'visit', 'execution', 'diagnosisVersions', 'paymentObligations'])),
             200,
@@ -267,6 +286,23 @@ class ProviderOrderController
             action: 'PROVIDER_REJECT_ORDER',
             resource: "ServiceOrder:{$order->id}",
             reason: "Mitra penyedia jasa menolak pesanan {$order->order_no}: {$validated['reason']}"
+        );
+
+        $this->notificationClient->dispatch(
+            recipientUserId: (string) $order->customer_id,
+            recipientRole: 'CUSTOMER',
+            category: 'ORDER',
+            eventType: 'order_jasa.provider.rejected',
+            title: 'Pesanan Jasa Ditolak Penyedia',
+            summary: "Pesanan jasa {$order->order_no} ditolak oleh penyedia jasa: {$validated['reason']}",
+            targetRoute: "/orders/{$order->id}",
+            badgeLabel: null,
+            metadata: [
+                'order_id' => $order->id,
+                'order_no' => $order->order_no,
+                'reason' => $validated['reason'],
+            ],
+            dedupKey: "order_jasa:{$order->id}:provider_rejected",
         );
 
         return ApiResponse::success(

@@ -17,9 +17,14 @@ use Symfony\Component\HttpKernel\Exception\HttpException;
 
 class ProviderDispatchService
 {
+    private readonly NotificationClient $notificationClient;
+
     public function __construct(
         private readonly IdentityServiceClientInterface $identityClient,
-    ) {}
+        ?NotificationClient $notificationClient = null,
+    ) {
+        $this->notificationClient = $notificationClient ?? app(NotificationClient::class);
+    }
 
     public function assignWorker(AuthenticatedActor $actor, string $orderId, string $workerId): WorkerAssignmentAttempt
     {
@@ -139,6 +144,41 @@ class ProviderDispatchService
                 action: 'ASSIGN_WORKER',
                 resource: "ServiceOrder:{$order->id}",
                 reason: "Provider assigned worker {$workerId}"
+            );
+
+            $this->notificationClient->dispatch(
+                recipientUserId: (string) $attempt->worker_id,
+                recipientRole: 'WORKER_TECHNICIAN',
+                category: 'ORDER',
+                eventType: 'order_jasa.worker.assigned',
+                title: 'Tugas Servis Baru Ditugaskan',
+                summary: "Anda mendapat penugasan servis baru untuk pesanan {$order->order_no}. Mohon respons dalam 30 menit.",
+                targetRoute: "/worker/jobs/{$order->id}",
+                badgeLabel: 'Tugas Baru',
+                metadata: [
+                    'order_id' => $order->id,
+                    'order_no' => $order->order_no,
+                    'attempt_id' => $attempt->id,
+                    'worker_id' => $attempt->worker_id,
+                ],
+                dedupKey: "order_jasa:{$order->id}:worker_assigned:{$attempt->id}",
+            );
+
+            $this->notificationClient->dispatch(
+                recipientUserId: (string) $order->customer_id,
+                recipientRole: 'CUSTOMER',
+                category: 'ORDER',
+                eventType: 'order_jasa.worker.dispatched',
+                title: 'Teknisi Sedang Ditugaskan',
+                summary: "Penyedia jasa telah menugaskan teknisi untuk pesanan {$order->order_no}. Menunggu konfirmasi teknisi.",
+                targetRoute: "/orders/{$order->id}",
+                badgeLabel: null,
+                metadata: [
+                    'order_id' => $order->id,
+                    'order_no' => $order->order_no,
+                    'attempt_id' => $attempt->id,
+                ],
+                dedupKey: "order_jasa:{$order->id}:worker_dispatched:{$attempt->id}",
             );
 
             return $attempt;

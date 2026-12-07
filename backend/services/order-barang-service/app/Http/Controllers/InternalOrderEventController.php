@@ -491,6 +491,26 @@ class InternalOrderEventController extends Controller
             'delivered_at' => now(),
         ]);
 
+        if (!empty($replacement->customer_id)) {
+            app(\App\Domain\Integration\NotificationClient::class)->dispatchAfterCommit([
+                'recipient_user_id' => (string) $replacement->customer_id,
+                'recipient_role' => 'CUSTOMER',
+                'category' => 'WARRANTY',
+                'event_type' => 'WARRANTY_REPLACEMENT_DELIVERED',
+                'source_service' => 'order-barang-service',
+                'dedup_key' => substr("05a:replacement:{$replacement->id}:DELIVERED", 0, 160),
+                'title' => 'Barang Pengganti Garansi Telah Tiba',
+                'summary' => "Barang pengganti garansi untuk kasus {$replacement->case_id} telah dikirim dan diterima.",
+                'target_route' => '/warranties',
+                'badge_label' => 'Garansi',
+                'metadata' => [
+                    'replacement_id' => (string) $replacement->id,
+                    'case_id' => (string) $replacement->case_id,
+                    'source_order_id' => (string) $replacement->source_order_id,
+                ],
+            ]);
+        }
+
         return ApiResponse::success($replacement, 'REPLACEMENT_DELIVERED');
     }
 }

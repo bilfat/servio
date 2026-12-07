@@ -2,6 +2,7 @@
 
 namespace App\Domain\Finance\Refunds;
 
+use App\Domain\Finance\Notifications\NotificationClient;
 use App\Models\FinanceAuditLog;
 use App\Models\HeldOrderFund;
 use App\Models\LedgerJournal;
@@ -85,7 +86,7 @@ class RefundExecutionService
             ];
         }
 
-        return DB::transaction(function () use ($sourceEventId, $allocation, $checkout, $intent, $reasonCode) {
+        $result = DB::transaction(function () use ($sourceEventId, $allocation, $checkout, $intent, $reasonCode) {
             /** @var HeldOrderFund|null $heldFund */
             $heldFund = HeldOrderFund::where('payment_allocation_id', $allocation->id)->lockForUpdate()->first();
 
@@ -265,6 +266,22 @@ class RefundExecutionService
                 'is_real_refund' => false,
             ];
         });
+
+        if (($result['status'] ?? null) === 'SUCCEEDED' && !empty($allocation->customer_id)) {
+            $this->dispatchRefundNotification(
+                customerId: (string) $allocation->customer_id,
+                refundId: (string) $result['refund_id'],
+                amountIdr: (int) $result['refund_amount_idr'],
+                eventType: 'REFUND_SUCCEEDED',
+                metadata: [
+                    'refund_id' => (string) $result['refund_id'],
+                    'merchant_order_id' => (string) $result['merchant_order_id'],
+                    'amount_idr' => (int) $result['refund_amount_idr'],
+                ]
+            );
+        }
+
+        return $result;
     }
 
     /**
@@ -338,7 +355,7 @@ class RefundExecutionService
         }
 
         try {
-            return DB::transaction(function () use ($caseId, $merchantOrderId, $customerId, $refundAmountIdr, $reasonCode, $allocation) {
+            $result = DB::transaction(function () use ($caseId, $merchantOrderId, $customerId, $refundAmountIdr, $reasonCode, $allocation) {
                 // Find or create Customer S-Pay Account
                 $customerAccount = SPayAccount::firstOrCreate(
                     [
@@ -443,6 +460,23 @@ class RefundExecutionService
                     'destination' => 'CUSTOMER_SPAY',
                 ];
             });
+
+            if (($result['status'] ?? null) === 'SUCCEEDED' && !empty($customerId)) {
+                $this->dispatchRefundNotification(
+                    customerId: (string) $customerId,
+                    refundId: (string) $result['refund_id'],
+                    amountIdr: (int) $refundAmountIdr,
+                    eventType: 'AFTER_SALES_REFUND_SUCCEEDED',
+                    metadata: [
+                        'refund_id' => (string) $result['refund_id'],
+                        'case_id' => $caseId,
+                        'merchant_order_id' => $merchantOrderId,
+                        'amount_idr' => $refundAmountIdr,
+                    ]
+                );
+            }
+
+            return $result;
         } catch (\Illuminate\Database\QueryException $e) {
             // Concurrent race caught by unique constraint on order_cancellation_event_id ('AS-REF-' . $caseId)
             $existing = RefundTransaction::where('source_funding_reference', $caseId)->first();
@@ -460,5 +494,29 @@ class RefundExecutionService
             }
             throw $e;
         }
+    }
+
+    private function dispatchRefundNotification(
+        string $customerId,
+        string $refundId,
+        int $amountIdr,
+        string $eventType,
+        array $metadata
+    ): void {
+        $formattedAmount = number_format($amountIdr, 0, ',', '.');
+
+        app(NotificationClient::class)->dispatchAfterCommit([
+            'recipient_user_id' => $customerId,
+            'recipient_role' => 'CUSTOMER',
+            'category' => 'WARRANTY',
+            'event_type' => $eventType,
+            'source_service' => 'finance-service',
+            'dedup_key' => substr("06:refund:{$refundId}:SUCCEEDED", 0, 160),
+            'title' => 'Dana Refund Masuk ke S-Pay',
+            'summary' => "Dana pengembalian sebesar Rp{$formattedAmount} telah masuk ke saldo S-Pay Anda.",
+            'target_route' => '/spay',
+            'badge_label' => 'Refund',
+            'metadata' => $metadata,
+        ]);
     }
 }

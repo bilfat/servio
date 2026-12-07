@@ -6,6 +6,7 @@ namespace App\Http\Controllers;
 
 use App\Events\MessageSent;
 use App\Events\MessageStatusUpdated;
+use App\Infrastructure\Notifications\NotificationClient;
 use App\Models\Conversation;
 use App\Models\ConversationParticipant;
 use App\Models\Message;
@@ -27,6 +28,7 @@ class MessageController extends Controller
         return [
             'id' => $request->header('X-Actor-User-Id') ?: $request->header('X-User-Id') ?: 'user-guest-001',
             'role' => strtoupper($request->header('X-Actor-Role') ?: $request->header('X-User-Role') ?: 'CUSTOMER'),
+            'name' => $request->header('X-Actor-Name') ?: null,
         ];
     }
 
@@ -140,6 +142,8 @@ class MessageController extends Controller
             broadcast(new MessageSent($message))->toOthers();
         }
 
+        $this->dispatchNewMessageNotifications($conversation, $message, $me);
+
         return ApiResponse::success([
             'message' => [
                 'id' => $message->id,
@@ -205,5 +209,60 @@ class MessageController extends Controller
             'status' => $status,
             'updated_count' => $updatedCount,
         ], 'Status pesan berhasil diperbarui.');
+    }
+
+    private function dispatchNewMessageNotifications(Conversation $conversation, Message $message, array $actor): void
+    {
+        $myUserId = (string) ($actor['id'] ?? $message->sender_id);
+        $senderParticipant = $conversation->participants->firstWhere('user_id', $myUserId);
+        $senderName = trim((string) ($actor['name'] ?? $senderParticipant?->display_name ?? ''));
+        if ($senderName === '' || $senderName === 'User') {
+            $senderName = trim((string) ($senderParticipant?->display_name ?? '')) ?: 'Pengguna SERVIO';
+        }
+
+        $bodyText = trim((string) ($message->body ?? ''));
+        $summary = $bodyText !== '' ? Str::limit($bodyText, 100) : 'Mengirim lampiran foto/file';
+        $recipients = $conversation->participants->where('user_id', '!=', $myUserId)->values();
+
+        if ($recipients->isEmpty()) {
+            return;
+        }
+
+        $dispatch = function () use ($recipients, $conversation, $message, $senderName, $summary, $myUserId): void {
+            $client = app(NotificationClient::class);
+            foreach ($recipients as $participant) {
+                $recipientRole = match (strtolower((string) ($participant->entity_type ?? ''))) {
+                    'worker', 'worker_technician', 'technician', 'provider' => 'WORKER_TECHNICIAN',
+                    'merchant' => 'MERCHANT',
+                    default => 'CUSTOMER',
+                };
+
+                $client->dispatch([
+                    'recipient_user_id' => (string) $participant->user_id,
+                    'recipient_role' => $recipientRole,
+                    'category' => 'CHAT',
+                    'event_type' => 'CHAT_MESSAGE_RECEIVED',
+                    'source_service' => 'chat-service',
+                    'dedup_key' => substr("chat:{$message->id}:{$participant->user_id}", 0, 160),
+                    'title' => Str::limit("Pesan Baru dari {$senderName}", 200, ''),
+                    'summary' => $summary,
+                    'target_route' => "/chat/{$conversation->id}",
+                    'badge_label' => null,
+                    'metadata' => [
+                        'conversation_id' => (string) $conversation->id,
+                        'message_id' => (string) $message->id,
+                        'sender_id' => $myUserId,
+                        'message_type' => (string) $message->type,
+                    ],
+                ]);
+            }
+        };
+
+        $maxSafeLevel = app()->runningUnitTests() ? 1 : 0;
+        if (DB::transactionLevel() <= $maxSafeLevel) {
+            $dispatch();
+        } else {
+            DB::afterCommit($dispatch);
+        }
     }
 }

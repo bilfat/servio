@@ -22,6 +22,14 @@ use Symfony\Component\HttpKernel\Exception\HttpException;
 
 class WorkerLifecycleService
 {
+    private readonly NotificationClient $notificationClient;
+
+    public function __construct(
+        ?NotificationClient $notificationClient = null,
+    ) {
+        $this->notificationClient = $notificationClient ?? app(NotificationClient::class);
+    }
+
     private function resolveAttempt(string $taskId, bool $lock = false): WorkerAssignmentAttempt
     {
         $query = WorkerAssignmentAttempt::where(function ($q) use ($taskId) {
@@ -107,6 +115,24 @@ class WorkerLifecycleService
                     actor: "{$actor->role}:{$actor->id}",
                     action: 'ACCEPT_TASK',
                     resource: "WorkerAssignmentAttempt:{$attempt->id}"
+                );
+
+                $this->notificationClient->dispatch(
+                    recipientUserId: (string) $order->customer_id,
+                    recipientRole: 'CUSTOMER',
+                    category: 'ORDER',
+                    eventType: 'order_jasa.worker.accepted',
+                    title: 'Teknisi Menerima Tugas',
+                    summary: "Teknisi telah menerima penugasan untuk pesanan {$order->order_no} dan bersiap menuju lokasi.",
+                    targetRoute: "/orders/{$order->id}",
+                    badgeLabel: null,
+                    metadata: [
+                        'order_id' => $order->id,
+                        'order_no' => $order->order_no,
+                        'attempt_id' => $attempt->id,
+                        'worker_id' => $attempt->worker_id,
+                    ],
+                    dedupKey: "order_jasa:{$order->id}:worker_accepted:{$attempt->id}",
                 );
             } else {
                 // REJECT
@@ -197,6 +223,23 @@ class WorkerLifecycleService
                     actorId: $actor->id,
                     actorType: $actor->role
                 );
+
+                $this->notificationClient->dispatch(
+                    recipientUserId: (string) $order->customer_id,
+                    recipientRole: 'CUSTOMER',
+                    category: 'ORDER',
+                    eventType: 'order_jasa.visit.otw',
+                    title: 'Teknisi Menuju Lokasi',
+                    summary: "Teknisi sedang dalam perjalanan menuju lokasi Anda untuk pesanan {$order->order_no}.",
+                    targetRoute: "/tracking/service/{$order->id}",
+                    badgeLabel: null,
+                    metadata: [
+                        'order_id' => $order->id,
+                        'order_no' => $order->order_no,
+                        'visit_id' => $visit->id,
+                    ],
+                    dedupKey: "order_jasa:{$order->id}:visit_otw",
+                );
             } elseif ($actionUpper === 'ARRIVED') {
                 $visit->forceFill([
                     'status' => 'ARRIVED',
@@ -218,6 +261,23 @@ class WorkerLifecycleService
                     toState: 'WORKER_ARRIVED',
                     actorId: $actor->id,
                     actorType: $actor->role
+                );
+
+                $this->notificationClient->dispatch(
+                    recipientUserId: (string) $order->customer_id,
+                    recipientRole: 'CUSTOMER',
+                    category: 'ORDER',
+                    eventType: 'order_jasa.visit.arrived',
+                    title: 'Teknisi Telah Tiba',
+                    summary: "Teknisi telah tiba di lokasi untuk pesanan {$order->order_no}.",
+                    targetRoute: "/orders/{$order->id}",
+                    badgeLabel: null,
+                    metadata: [
+                        'order_id' => $order->id,
+                        'order_no' => $order->order_no,
+                        'visit_id' => $visit->id,
+                    ],
+                    dedupKey: "order_jasa:{$order->id}:visit_arrived",
                 );
             } elseif ($actionUpper === 'START_DIAGNOSIS') {
                 $visit->forceFill([
@@ -465,6 +525,25 @@ class WorkerLifecycleService
                 ]
             );
 
+            $this->notificationClient->dispatch(
+                recipientUserId: (string) $order->customer_id,
+                recipientRole: 'CUSTOMER',
+                category: 'ORDER',
+                eventType: 'order_jasa.diagnosis.submitted',
+                title: 'Diagnosa & Biaya Siap Disetujui',
+                summary: "Hasil diagnosa dan rincian biaya untuk pesanan {$order->order_no} siap ditinjau dan disetujui.",
+                targetRoute: "/quotations/{$order->id}",
+                badgeLabel: 'Perlu Aksi',
+                metadata: [
+                    'order_id' => $order->id,
+                    'order_no' => $order->order_no,
+                    'diagnosis_id' => $diagnosis->id,
+                    'version_no' => $newVersionNo,
+                    'total_base_idr' => $totalBase,
+                ],
+                dedupKey: "order_jasa:{$order->id}:diagnosis_v{$newVersionNo}",
+            );
+
             return $diagnosis->load(['workItems', 'partItems']);
         });
     }
@@ -564,6 +643,23 @@ class WorkerLifecycleService
                 ]
             );
 
+            $this->notificationClient->dispatch(
+                recipientUserId: (string) $order->customer_id,
+                recipientRole: 'CUSTOMER',
+                category: 'ORDER',
+                eventType: 'order_jasa.execution.finished',
+                title: 'Pengerjaan Selesai — Cek Bukti & Bayar',
+                summary: "Pekerjaan untuk pesanan {$order->order_no} telah selesai. Silakan cek bukti pengerjaan dan lakukan pembayaran.",
+                targetRoute: "/proof/{$order->id}",
+                badgeLabel: 'Perlu Aksi',
+                metadata: [
+                    'order_id' => $order->id,
+                    'order_no' => $order->order_no,
+                    'execution_id' => $execution->id,
+                ],
+                dedupKey: "order_jasa:{$order->id}:execution_finished",
+            );
+
             return $execution->load('evidence');
         });
     }
@@ -642,6 +738,23 @@ class WorkerLifecycleService
                 action: 'CLOSE_VISIT',
                 resource: "ServiceVisit:{$visit->id}",
                 reason: $reason ?: 'NORMAL_COMPLETION'
+            );
+
+            $this->notificationClient->dispatch(
+                recipientUserId: (string) $order->customer_id,
+                recipientRole: 'CUSTOMER',
+                category: 'ORDER',
+                eventType: 'order_jasa.visit.closed',
+                title: 'Kunjungan Servis Ditutup',
+                summary: "Kunjungan servis untuk pesanan {$order->order_no} telah ditutup oleh teknisi. Anda dapat menyelesaikan pesanan sekarang.",
+                targetRoute: "/orders/{$order->id}",
+                badgeLabel: null,
+                metadata: [
+                    'order_id' => $order->id,
+                    'order_no' => $order->order_no,
+                    'visit_id' => $visit->id,
+                ],
+                dedupKey: "order_jasa:{$order->id}:visit_closed",
             );
 
             return $visit;

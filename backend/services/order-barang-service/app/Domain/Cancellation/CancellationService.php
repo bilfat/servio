@@ -403,23 +403,53 @@ class CancellationService
                 ]);
             }
 
-            return $request->fresh();
+            return $request->fresh(['order']);
         });
 
-        // Phase B: Outbox Dispatcher is triggered strictly AFTER database transaction has committed!
-        if ($decision === 'APPROVED') {
-            $maxSafeLevel = app()->runningUnitTests() ? 1 : 0;
-            if (DB::transactionLevel() <= $maxSafeLevel) {
+        // Phase B: Outbox Dispatcher & notification are triggered strictly AFTER database transaction has committed!
+        $postCommit = function () use ($updatedRequest, $decision): void {
+            if ($decision === 'APPROVED') {
                 try {
                     app(\App\Domain\Integration\OutboxDispatcherService::class)->dispatchPendingEvents();
                 } catch (\Throwable $e) {
                     Log::warning("OutboxDispatcher post-commit execution deferred: " . $e->getMessage());
                 }
-            } else {
-                DB::afterCommit(function () {
-                    app(\App\Domain\Integration\OutboxDispatcherService::class)->dispatchPendingEvents();
-                });
             }
+
+            $order = $updatedRequest->order;
+            if (!$order || empty($order->customer_id)) {
+                return;
+            }
+
+            $orderRef = $order->order_number ?: $order->id;
+            $isApproved = $decision === 'APPROVED';
+
+            app(\App\Domain\Integration\NotificationClient::class)->dispatch([
+                'recipient_user_id' => (string) $order->customer_id,
+                'recipient_role' => 'CUSTOMER',
+                'category' => 'ORDER',
+                'event_type' => $isApproved ? 'ORDER_CANCELLATION_APPROVED' : 'ORDER_CANCELLATION_REJECTED',
+                'source_service' => 'order-barang-service',
+                'dedup_key' => substr("05a:cancel:{$updatedRequest->id}:{$decision}", 0, 160),
+                'title' => $isApproved ? 'Pengajuan Pembatalan Disetujui' : 'Pengajuan Pembatalan Ditolak',
+                'summary' => $isApproved
+                    ? "Pengajuan pembatalan untuk pesanan {$orderRef} telah disetujui penjual."
+                    : "Pengajuan pembatalan untuk pesanan {$orderRef} ditolak oleh penjual.",
+                'target_route' => "/orders/products/{$order->id}",
+                'badge_label' => $isApproved ? 'Disetujui' : 'Ditolak',
+                'metadata' => [
+                    'order_id' => (string) $order->id,
+                    'cancellation_request_id' => (string) $updatedRequest->id,
+                    'decision' => $decision,
+                ],
+            ]);
+        };
+
+        $maxSafeLevel = app()->runningUnitTests() ? 1 : 0;
+        if (DB::transactionLevel() <= $maxSafeLevel) {
+            $postCommit();
+        } else {
+            DB::afterCommit($postCommit);
         }
 
         return $updatedRequest;

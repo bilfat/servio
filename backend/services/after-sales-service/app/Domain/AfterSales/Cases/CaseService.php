@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Domain\AfterSales\Cases;
 
 use App\Domain\AfterSales\Contracts\OrderEligibilityVerifierInterface;
+use App\Domain\AfterSales\Notifications\NotificationClient;
 use App\Models\AfterSalesCase;
 use App\Models\CaseEvent;
 use App\Models\CaseEvidence;
@@ -19,9 +20,14 @@ use RuntimeException;
 
 class CaseService
 {
+    protected NotificationClient $notificationClient;
+
     public function __construct(
-        protected OrderEligibilityVerifierInterface $eligibilityVerifier
-    ) {}
+        protected OrderEligibilityVerifierInterface $eligibilityVerifier,
+        ?NotificationClient $notificationClient = null
+    ) {
+        $this->notificationClient = $notificationClient ?? app(NotificationClient::class);
+    }
 
     public function submitCase(
         string $customerId,
@@ -447,6 +453,28 @@ class CaseService
                     'response_due_at' => $responseDueAt->toIso8601String(),
                 ],
             ]);
+
+            $targetRoute = $case->case_type === 'GOODS_RETURN'
+                ? "/returns/{$case->id}"
+                : "/warranties/{$case->id}";
+
+            $this->notificationClient->dispatch(
+                recipientUserId: (string) $case->customer_id,
+                recipientRole: 'CUSTOMER',
+                category: 'WARRANTY',
+                eventType: 'after_sales.case.submitted',
+                title: 'Klaim / Retur Diajukan',
+                summary: "Pengajuan {$case->case_number} telah diterima dan menunggu tanggapan penjual/penyedia (SLA 72 jam).",
+                targetRoute: $targetRoute,
+                badgeLabel: 'Diajukan',
+                metadata: [
+                    'case_id' => $case->id,
+                    'case_number' => $case->case_number,
+                    'case_type' => $case->case_type,
+                    'initial_solution' => $case->initial_solution,
+                ],
+                dedupKey: "after_sales:{$case->id}:submitted",
+            );
 
             return $case->load(['items', 'evidence', 'events', 'proposals']);
         });

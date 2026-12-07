@@ -37,8 +37,11 @@
         <env name="ORDER_BARANG_INTERNAL_BASE_URL" value="http://127.0.0.1:8005"/>
         <env name="FINANCE_INTERNAL_BASE_URL" value="http://127.0.0.1:8006"/>
         <env name="ORDER_JASA_INTERNAL_BASE_URL" value="http://127.0.0.1:8007"/>
+        <env name="NOTIFICATION_INTERNAL_BASE_URL" value="http://127.0.0.1:8010"/>
         <env name="ORDER_JASA_GATEWAY_KEY" value="test_only_gateway_key_isolated_05b"/>
         <env name="ORDER_JASA_INTERNAL_SERVICE_KEY" value="test_only_internal_key_isolated_05b"/>
+        <env name="NOTIFICATION_INTERNAL_SERVICE_KEY" value="test_only_internal_key_isolated_05b"/>
+        <env name="NOTIFICATION_TIMEOUT_MS" value="2000"/>
         <env name="SERVICE_GATEWAY_KEY" value="test_only_gateway_key_isolated_05b"/>
         <env name="SERVICE_INTERNAL_SERVICE_KEY" value="test_only_internal_key_isolated_05b"/>
     </php>

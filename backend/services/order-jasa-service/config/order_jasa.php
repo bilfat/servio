@@ -45,5 +45,10 @@ return [
             'timeout_ms' => (int) env('ORDER_JASA_FINANCE_TIMEOUT_MS', 10000),
             'internal_key' => env('FINANCE_INTERNAL_SERVICE_KEY', env('ORDER_JASA_INTERNAL_SERVICE_KEY')),
         ],
+        'notification' => [
+            'base_url' => env('NOTIFICATION_INTERNAL_BASE_URL', 'http://127.0.0.1:8010'),
+            'internal_key' => env('NOTIFICATION_INTERNAL_SERVICE_KEY', env('SERVICE_INTERNAL_SERVICE_KEY', 'servio_local_internal_service_key_2026')),
+            'timeout_ms' => (int) env('NOTIFICATION_TIMEOUT_MS', 2000),
+        ],
     ],
 ];

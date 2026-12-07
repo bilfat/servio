@@ -20,9 +20,14 @@ use Symfony\Component\HttpKernel\Exception\HttpException;
 
 class CompletionAndSettlementService
 {
+    private readonly NotificationClient $notificationClient;
+
     public function __construct(
         private readonly FinanceServiceClientInterface $financeClient,
-    ) {}
+        ?NotificationClient $notificationClient = null,
+    ) {
+        $this->notificationClient = $notificationClient ?? app(NotificationClient::class);
+    }
 
     public function completeOrder(AuthenticatedActor $actor, string $orderId, bool $isAutoCompleted = false): ServiceOrder
     {
@@ -210,6 +215,23 @@ class CompletionAndSettlementService
         } catch (\Throwable $e) {
             \Illuminate\Support\Facades\Log::warning('CompletionAndSettlementService: outbox immediate dispatch deferred: ' . $e->getMessage());
         }
+
+        $this->notificationClient->dispatch(
+            recipientUserId: (string) $completedOrder->customer_id,
+            recipientRole: 'CUSTOMER',
+            category: 'ORDER',
+            eventType: 'order_jasa.order.completed',
+            title: 'Pesanan Jasa Selesai — Beri Ulasan',
+            summary: "Pesanan jasa {$completedOrder->order_no} telah selesai. Bagikan pengalaman Anda dengan memberikan ulasan.",
+            targetRoute: "/reviews/{$completedOrder->id}",
+            badgeLabel: null,
+            metadata: [
+                'order_id' => $completedOrder->id,
+                'order_no' => $completedOrder->order_no,
+                'auto_completed' => $isAutoCompleted,
+            ],
+            dedupKey: "order_jasa:{$completedOrder->id}:completed",
+        );
 
         return $completedOrder;
     }

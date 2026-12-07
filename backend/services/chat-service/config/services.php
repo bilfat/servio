@@ -51,6 +51,12 @@ return [
         'key' => env('GATEWAY_INTERNAL_SECRET', env('SERVICE_GATEWAY_KEY')),
     ],
 
+    'notification' => [
+        'base_url' => env('NOTIFICATION_INTERNAL_BASE_URL', 'http://127.0.0.1:8010'),
+        'internal_key' => env('NOTIFICATION_INTERNAL_SERVICE_KEY', env('SERVICE_INTERNAL_SERVICE_KEY', 'servio_local_internal_service_key_2026')),
+        'timeout_ms' => (int) env('NOTIFICATION_TIMEOUT_MS', 2000),
+    ],
+
     /*
     |--------------------------------------------------------------------------
     | Authorized Internal Consumers (Machine-to-Machine)

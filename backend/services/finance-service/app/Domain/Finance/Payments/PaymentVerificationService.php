@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Domain\Finance\Payments;
 
 use App\Domain\Finance\Integration\OutboxDispatcherService;
+use App\Domain\Finance\Notifications\NotificationClient;
 use App\Models\FinanceAuditLog;
 use App\Models\HeldOrderFund;
 use App\Models\LedgerJournal;
@@ -80,6 +81,7 @@ class PaymentVerificationService
         $isExpired = false;
         $expiredMessage = null;
         $justTransitionedToPaid = false;
+        $transitionedOutcome = null;
 
         $intent = DB::transaction(function () use (
             $paymentIdentifier,
@@ -92,7 +94,8 @@ class PaymentVerificationService
             $isSimulation,
             &$isExpired,
             &$expiredMessage,
-            &$justTransitionedToPaid
+            &$justTransitionedToPaid,
+            &$transitionedOutcome
         ) {
             /** @var PaymentIntent|null $intent */
             $cleanId = ltrim($paymentIdentifier, '#');
@@ -193,7 +196,11 @@ class PaymentVerificationService
 
             // Explicit EXPIRED outcome from gateway OR local timestamp expiry
             if ($outcome === 'EXPIRED' || $intent->status === 'EXPIRED' || ($intent->status === 'PENDING' && $intent->expires_at && now()->gte($intent->expires_at))) {
+                $wasAlreadyExpired = $intent->status === 'EXPIRED';
                 $intent->update(['status' => 'EXPIRED', 'is_active' => false]);
+                if (!$wasAlreadyExpired) {
+                    $transitionedOutcome = 'EXPIRED';
+                }
 
                 $checkout = $intent->checkout;
                 $checkoutDeadline = $checkout
@@ -270,6 +277,7 @@ class PaymentVerificationService
                     'is_active' => false,
                     'last_provider_event_id' => $providerEventId,
                 ]);
+                $transitionedOutcome = 'FAILED';
 
                 $intent->checkout?->update(['status' => 'FAILED']);
 
@@ -310,6 +318,7 @@ class PaymentVerificationService
 
             $intent->checkout?->update(['status' => 'PAID']);
             $justTransitionedToPaid = true;
+            $transitionedOutcome = 'PAID';
 
             PaymentEvent::create([
                 'payment_intent_id' => $intent->id,
@@ -443,6 +452,10 @@ class PaymentVerificationService
             return $intent->load('checkout.paymentAllocations');
         }, 3);
 
+        if ($transitionedOutcome !== null) {
+            $this->dispatchPaymentNotification($intent, $transitionedOutcome);
+        }
+
         if ($isExpired) {
             throw new HttpException(410, $expiredMessage ?? 'Pembayaran ditolak: tagihan telah kedaluwarsa.');
         }
@@ -464,5 +477,79 @@ class PaymentVerificationService
         }
 
         return $intent->fresh(['checkout.paymentAllocations']) ?? $intent;
+    }
+
+    private function dispatchPaymentNotification(PaymentIntent $intent, string $outcome): void
+    {
+        $intent->loadMissing(['checkout.paymentAllocations']);
+        $checkout = $intent->checkout;
+        $customerId = $checkout?->customer_id;
+
+        if (empty($customerId)) {
+            return;
+        }
+
+        $allocations = $checkout?->paymentAllocations ?? collect();
+        $firstAlloc = $allocations->first();
+        $checkoutGroupId = (string) ($checkout?->checkout_group_id ?? '');
+        $firstOrderId = (string) ($firstAlloc?->merchant_order_id ?? '');
+        $purpose = (string) ($firstAlloc?->fee_snapshot['purpose'] ?? '');
+
+        $isOrderJasa = in_array($purpose, ['DIAGNOSIS', 'SERVICE_EXECUTION'], true)
+            || str_starts_with($checkoutGroupId, 'CHK-JSA-')
+            || str_starts_with($checkoutGroupId, 'SO-')
+            || str_starts_with($checkoutGroupId, '#SO-')
+            || str_contains($checkoutGroupId, 'SO-')
+            || str_starts_with($firstOrderId, 'SO-')
+            || str_starts_with($firstOrderId, '#SO-');
+
+        if ($allocations->count() === 1 && $firstOrderId !== '') {
+            $targetRoute = $isOrderJasa ? "/orders/{$firstOrderId}" : "/orders/products/{$firstOrderId}";
+        } else {
+            $targetRoute = '/spay';
+        }
+
+        $formattedAmount = number_format((int) $intent->amount_idr, 0, ',', '.');
+        [$title, $summary, $badgeLabel] = match ($outcome) {
+            'PAID' => [
+                'Pembayaran Berhasil',
+                "Pembayaran sebesar Rp{$formattedAmount} telah berhasil dikonfirmasi.",
+                'Lunas',
+            ],
+            'FAILED' => [
+                'Pembayaran Gagal',
+                "Pembayaran sebesar Rp{$formattedAmount} gagal diproses.",
+                'Gagal',
+            ],
+            'EXPIRED' => [
+                'Pembayaran Kedaluwarsa',
+                "Batas waktu pembayaran sebesar Rp{$formattedAmount} telah berakhir.",
+                'Kedaluwarsa',
+            ],
+            default => [
+                'Pembaruan Status Pembayaran',
+                "Status pembayaran Anda telah diperbarui menjadi {$outcome}.",
+                null,
+            ],
+        };
+
+        app(NotificationClient::class)->dispatchAfterCommit([
+            'recipient_user_id' => (string) $customerId,
+            'recipient_role' => 'CUSTOMER',
+            'category' => 'PAYMENT',
+            'event_type' => 'PAYMENT_' . $outcome,
+            'source_service' => 'finance-service',
+            'dedup_key' => substr("06:payment:{$intent->id}:{$outcome}", 0, 160),
+            'title' => $title,
+            'summary' => $summary,
+            'target_route' => $targetRoute,
+            'badge_label' => $badgeLabel,
+            'metadata' => [
+                'payment_id' => (string) $intent->id,
+                'checkout_group_id' => $checkoutGroupId,
+                'amount_idr' => (int) $intent->amount_idr,
+                'status' => $outcome,
+            ],
+        ]);
     }
 }

@@ -11,6 +11,7 @@ use App\Models\OrderAuditLog;
 use App\Models\ServiceOrder;
 use App\Models\ServiceOrderEvent;
 use App\Models\ServicePaymentObligation;
+use App\Models\ServiceVisit;
 use App\Support\AuthenticatedActor;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
@@ -18,9 +19,14 @@ use Symfony\Component\HttpKernel\Exception\HttpException;
 
 class CancellationService
 {
+    private readonly NotificationClient $notificationClient;
+
     public function __construct(
         private readonly FinanceServiceClientInterface $financeClient,
-    ) {}
+        ?NotificationClient $notificationClient = null,
+    ) {
+        $this->notificationClient = $notificationClient ?? app(NotificationClient::class);
+    }
 
     public function cancelOrder(AuthenticatedActor $actor, string $orderId, array $payload): CancellationRecord
     {
@@ -85,6 +91,10 @@ class CancellationService
                 $refundEligibility = 'NO_REFUND';
             }
 
+            // Capture assigned worker before releasing booking_active_assignments
+            $activeWorkerId = $order->booking?->activeAssignment?->worker_id
+                ?: ServiceVisit::where('order_id', $order->id)->value('worker_id');
+
             // 2. Release booking active assignment
             if ($order->booking) {
                 BookingActiveAssignment::where('booking_id', $order->booking->id)->delete();
@@ -140,6 +150,43 @@ class CancellationService
                 resource: "ServiceOrder:{$order->id}",
                 reason: $reasonCode
             );
+
+            $this->notificationClient->dispatch(
+                recipientUserId: (string) $order->customer_id,
+                recipientRole: 'CUSTOMER',
+                category: 'ORDER',
+                eventType: 'order_jasa.order.cancelled',
+                title: 'Pesanan Jasa Dibatalkan',
+                summary: "Pesanan jasa {$order->order_no} telah dibatalkan ({$reasonCode}).",
+                targetRoute: "/orders/{$order->id}",
+                badgeLabel: null,
+                metadata: [
+                    'order_id' => $order->id,
+                    'order_no' => $order->order_no,
+                    'reason_code' => $reasonCode,
+                    'refund_eligibility' => $refundEligibility,
+                ],
+                dedupKey: "order_jasa:{$order->id}:cancelled:customer",
+            );
+
+            if (!empty($activeWorkerId)) {
+                $this->notificationClient->dispatch(
+                    recipientUserId: (string) $activeWorkerId,
+                    recipientRole: 'WORKER_TECHNICIAN',
+                    category: 'ORDER',
+                    eventType: 'order_jasa.order.cancelled_worker',
+                    title: 'Penugasan Servis Dibatalkan',
+                    summary: "Pesanan jasa {$order->order_no} telah dibatalkan oleh pelanggan.",
+                    targetRoute: "/worker/jobs/{$order->id}",
+                    badgeLabel: null,
+                    metadata: [
+                        'order_id' => $order->id,
+                        'order_no' => $order->order_no,
+                        'reason_code' => $reasonCode,
+                    ],
+                    dedupKey: "order_jasa:{$order->id}:cancelled:worker:{$activeWorkerId}",
+                );
+            }
 
             return $cancellation;
         });

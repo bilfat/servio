@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Domain\AfterSales\Resolutions;
 
 use App\Domain\AfterSales\Contracts\ResolutionCoordinatorInterface;
+use App\Domain\AfterSales\Notifications\NotificationClient;
 use App\Models\AfterSalesCase;
 use App\Models\CaseEvent;
 use App\Models\CaseExternalRef;
@@ -17,9 +18,14 @@ use RuntimeException;
 
 class ResolutionService
 {
+    protected NotificationClient $notificationClient;
+
     public function __construct(
-        protected ResolutionCoordinatorInterface $coordinator
-    ) {}
+        protected ResolutionCoordinatorInterface $coordinator,
+        ?NotificationClient $notificationClient = null
+    ) {
+        $this->notificationClient = $notificationClient ?? app(NotificationClient::class);
+    }
 
     public function startResolutionAction(
         string $caseId,
@@ -219,6 +225,24 @@ class ResolutionService
                         'target_service' => $ref->target_service,
                     ],
                 ]);
+
+                $this->notificationClient->dispatch(
+                    recipientUserId: (string) $case->customer_id,
+                    recipientRole: 'CUSTOMER',
+                    category: 'WARRANTY',
+                    eventType: 'after_sales.resolution.started',
+                    title: 'Penyelesaian Klaim Dimulai',
+                    summary: "Pelaksanaan solusi {$solution} untuk kasus {$case->case_number} telah dimulai.",
+                    targetRoute: "/warranties/{$case->id}",
+                    badgeLabel: 'Diproses',
+                    metadata: [
+                        'case_id' => $case->id,
+                        'case_number' => $case->case_number,
+                        'solution_code' => $solution,
+                        'external_id' => $ref->external_id,
+                    ],
+                    dedupKey: "after_sales:{$case->id}:resolution_started",
+                );
             }
 
             return $resolution->load('externalRefs');
@@ -323,6 +347,23 @@ class ResolutionService
                     'evidence_ref' => $evidenceRef,
                 ],
             ]);
+
+            $this->notificationClient->dispatch(
+                recipientUserId: (string) $case->customer_id,
+                recipientRole: 'CUSTOMER',
+                category: 'WARRANTY',
+                eventType: 'after_sales.case.completed',
+                title: 'Kasus Purnajual Selesai',
+                summary: "Penanganan kasus {$case->case_number} telah selesai dilaksanakan.",
+                targetRoute: "/warranties/{$case->id}",
+                badgeLabel: 'Selesai',
+                metadata: [
+                    'case_id' => $case->id,
+                    'case_number' => $case->case_number,
+                    'solution_code' => $resolution->solution_code,
+                ],
+                dedupKey: "after_sales:{$case->id}:completed",
+            );
 
             return $case->load(['resolution', 'events', 'externalRefs']);
         });

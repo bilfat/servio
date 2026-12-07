@@ -7,6 +7,7 @@ namespace App\Http\Controllers;
 use App\Http\Resources\WorkerTaskResource;
 use App\Models\WorkerAssignmentAttempt;
 use App\Services\ExecutionBillingService;
+use App\Services\NotificationClient;
 use App\Services\OperationalIssueService;
 use App\Services\WorkerLifecycleService;
 use App\Support\ApiResponse;
@@ -20,6 +21,7 @@ class WorkerTaskController
         private readonly WorkerLifecycleService $lifecycleService,
         private readonly ExecutionBillingService $billingService,
         private readonly OperationalIssueService $issueService,
+        private readonly NotificationClient $notificationClient,
     ) {}
 
     public function index(Request $request): JsonResponse
@@ -316,6 +318,22 @@ class WorkerTaskController
 
         $this->notifyAfterSalesWarrantyStatus($job);
 
+        $this->notificationClient->dispatch(
+            recipientUserId: (string) $job->customer_id,
+            recipientRole: 'CUSTOMER',
+            category: 'WARRANTY',
+            eventType: 'order_jasa.warranty_job.accepted',
+            title: 'Teknisi Menerima Perbaikan Garansi',
+            summary: "Teknisi {$job->worker_name} telah menerima tugas perbaikan garansi Anda.",
+            targetRoute: '/warranties',
+            badgeLabel: null,
+            metadata: [
+                'warranty_job_id' => $job->id,
+                'case_id' => $job->case_id,
+            ],
+            dedupKey: "order_jasa:warranty:{$job->id}:accepted",
+        );
+
         return ApiResponse::success($job, 200, 'Tugas perbaikan garansi berhasil diterima.');
     }
 
@@ -333,6 +351,22 @@ class WorkerTaskController
         ]);
 
         $this->notifyAfterSalesWarrantyStatus($job);
+
+        $this->notificationClient->dispatch(
+            recipientUserId: (string) $job->customer_id,
+            recipientRole: 'CUSTOMER',
+            category: 'WARRANTY',
+            eventType: 'order_jasa.warranty_job.otw',
+            title: 'Teknisi Garansi Menuju Lokasi',
+            summary: "Teknisi {$job->worker_name} sedang dalam perjalanan menuju lokasi untuk perbaikan garansi.",
+            targetRoute: '/warranties',
+            badgeLabel: null,
+            metadata: [
+                'warranty_job_id' => $job->id,
+                'case_id' => $job->case_id,
+            ],
+            dedupKey: "order_jasa:warranty:{$job->id}:otw",
+        );
 
         return ApiResponse::success($job, 200, 'Teknisi berangkat menuju lokasi pelanggan (OTW).');
     }
@@ -386,6 +420,22 @@ class WorkerTaskController
         ]);
 
         $this->notifyAfterSalesWarrantyStatus($job);
+
+        $this->notificationClient->dispatch(
+            recipientUserId: (string) $job->customer_id,
+            recipientRole: 'CUSTOMER',
+            category: 'WARRANTY',
+            eventType: 'order_jasa.warranty_job.completed',
+            title: 'Perbaikan Garansi Selesai',
+            summary: 'Pekerjaan perbaikan garansi Anda telah selesai dilaksanakan.',
+            targetRoute: '/warranties',
+            badgeLabel: null,
+            metadata: [
+                'warranty_job_id' => $job->id,
+                'case_id' => $job->case_id,
+            ],
+            dedupKey: "order_jasa:warranty:{$job->id}:completed",
+        );
 
         return ApiResponse::success($job, 200, 'Pekerjaan garansi berhasil diselesaikan.');
     }

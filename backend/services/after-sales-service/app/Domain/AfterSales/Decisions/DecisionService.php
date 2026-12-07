@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Domain\AfterSales\Decisions;
 
+use App\Domain\AfterSales\Notifications\NotificationClient;
 use App\Models\AfterSalesCase;
 use App\Models\CaseEvent;
 use App\Models\CaseResolution;
@@ -16,6 +17,14 @@ use RuntimeException;
 
 class DecisionService
 {
+    protected NotificationClient $notificationClient;
+
+    public function __construct(
+        ?NotificationClient $notificationClient = null
+    ) {
+        $this->notificationClient = $notificationClient ?? app(NotificationClient::class);
+    }
+
     public function handleBusinessDecision(
         string $caseId,
         string $businessOrgId,
@@ -257,6 +266,59 @@ class DecisionService
                 throw new InvalidArgumentException("Aksi keputusan '{$action}' tidak dikenal.");
             }
 
+            $targetRoute = $case->case_type === 'GOODS_RETURN'
+                ? "/returns/{$case->id}"
+                : "/warranties/{$case->id}";
+
+            [$eventType, $title, $summary, $badgeLabel, $dedupSuffix] = match ($action) {
+                'ACCEPT_INITIAL' => [
+                    'after_sales.case.decision_accepted',
+                    'Pengajuan Klaim / Retur Disetujui',
+                    "Pelaku usaha menyetujui solusi {$case->agreed_solution} untuk kasus {$case->case_number}.",
+                    'Disetujui',
+                    "accept_initial:v{$case->version}",
+                ],
+                'REJECT_WITH_REASON' => [
+                    'after_sales.case.decision_rejected',
+                    'Pengajuan Klaim / Retur Ditolak',
+                    "Pengajuan {$case->case_number} ditolak: {$reason}.",
+                    'Ditolak',
+                    "rejected:v{$case->version}",
+                ],
+                'PROPOSE_ALTERNATIVE' => [
+                    'after_sales.case.alternative_proposed',
+                    'Solusi Alternatif Ditawarkan',
+                    "Pelaku usaha menawarkan solusi alternatif {$alternativeSolution} untuk kasus {$case->case_number}. Mohon konfirmasi Anda.",
+                    'Perlu Aksi',
+                    "alternative:v{$case->version}",
+                ],
+                'REQUEST_EVIDENCE' => [
+                    'after_sales.case.evidence_requested',
+                    'Bukti Tambahan Diminta',
+                    "Pelaku usaha meminta bukti tambahan untuk kasus {$case->case_number}. Mohon unggah bukti pendukung.",
+                    'Perlu Aksi',
+                    "request_evidence:v{$case->version}",
+                ],
+            };
+
+            $this->notificationClient->dispatch(
+                recipientUserId: (string) $case->customer_id,
+                recipientRole: 'CUSTOMER',
+                category: 'WARRANTY',
+                eventType: $eventType,
+                title: $title,
+                summary: $summary,
+                targetRoute: $targetRoute,
+                badgeLabel: $badgeLabel,
+                metadata: [
+                    'case_id' => $case->id,
+                    'case_number' => $case->case_number,
+                    'action' => $action,
+                    'main_status' => $case->main_status,
+                ],
+                dedupKey: "after_sales:{$case->id}:decision:{$dedupSuffix}",
+            );
+
             return $case->load(['proposals', 'events', 'resolution']);
         });
     }
@@ -389,6 +451,31 @@ class DecisionService
                     ],
                 ]);
             }
+
+            $targetRoute = $case->case_type === 'GOODS_RETURN'
+                ? "/returns/{$case->id}"
+                : "/warranties/{$case->id}";
+            $isAccepted = ($decision === 'ACCEPT');
+
+            $this->notificationClient->dispatch(
+                recipientUserId: (string) $case->customer_id,
+                recipientRole: 'CUSTOMER',
+                category: 'WARRANTY',
+                eventType: $isAccepted ? 'after_sales.case.consent_accepted' : 'after_sales.case.consent_declined',
+                title: $isAccepted ? 'Solusi Alternatif Disetujui' : 'Solusi Alternatif Ditolak',
+                summary: $isAccepted
+                    ? "Anda menyetujui solusi {$proposal->solution_code} untuk kasus {$case->case_number}. Penanganan akan segera diproses."
+                    : "Anda menolak solusi alternatif untuk kasus {$case->case_number}.",
+                targetRoute: $targetRoute,
+                badgeLabel: $isAccepted ? 'Disetujui' : null,
+                metadata: [
+                    'case_id' => $case->id,
+                    'case_number' => $case->case_number,
+                    'proposal_id' => $proposal->id,
+                    'decision' => $decision,
+                ],
+                dedupKey: "after_sales:{$case->id}:consent:{$proposal->id}:" . strtolower($decision),
+            );
 
             return $case->load(['proposals.consent', 'events', 'resolution']);
         });

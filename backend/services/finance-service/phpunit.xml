@@ -34,6 +34,8 @@
         <env name="SESSION_DRIVER" value="array"/>
         <env name="IDENTITY_INTERNAL_BASE_URL" value="http://localhost:8001"/>
         <env name="ORDER_INTERNAL_BASE_URL" value="http://localhost:8005"/>
+        <env name="NOTIFICATION_INTERNAL_BASE_URL" value="http://127.0.0.1:8010"/>
+        <env name="NOTIFICATION_INTERNAL_SERVICE_KEY" value="servio_local_internal_service_key_2026"/>
         <env name="FINANCE_GATEWAY_KEY" value="servio_local_gateway_key_2026"/>
         <env name="FINANCE_INTERNAL_SERVICE_KEY" value="servio_local_internal_service_key_2026"/>
         <env name="SERVICE_GATEWAY_KEY" value="servio_local_gateway_key_2026"/>
