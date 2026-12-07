@@ -106,4 +106,90 @@ class BearerAuthIntrospectionTest extends TestCase
 
         Http::assertNothingSent();
     }
+
+    public function test_inactive_organization_in_introspection_blocks_provider(): void
+    {
+        Http::fake([
+            '*/internal/v1/auth/sessions/introspect' => Http::response([
+                'success' => true,
+                'code' => 'IDENTITY_SESSION_ACTIVE',
+                'data' => [
+                    'active' => true,
+                    'user_id' => 'PROV_JASA_BEARER_01',
+                    'name' => 'Provider Nonaktif Org',
+                    'role_code' => 'PROVIDER',
+                    'role_assignment_id' => 'ra-prov-01',
+                    'organization_id' => 'ORG-PROV-INACTIVE',
+                    'organization_is_active' => false,
+                    'membership_is_active' => true,
+                    'authz_version' => 1,
+                ],
+            ], 200),
+        ]);
+
+        $response = $this->getJson('/api/v1/order-jasa/provider/orders', [
+            'Authorization' => 'Bearer servio_prov_inactive_org',
+            'Accept' => 'application/json',
+        ]);
+
+        $response->assertStatus(403)
+            ->assertJsonPath('error.code', 'ORDER_JASA_PROVIDER_ORG_INACTIVE');
+    }
+
+    public function test_inactive_membership_in_introspection_blocks_provider(): void
+    {
+        Http::fake([
+            '*/internal/v1/auth/sessions/introspect' => Http::response([
+                'success' => true,
+                'code' => 'IDENTITY_SESSION_ACTIVE',
+                'data' => [
+                    'active' => true,
+                    'user_id' => 'PROV_JASA_BEARER_02',
+                    'name' => 'Provider Nonaktif Member',
+                    'role_code' => 'PROVIDER',
+                    'role_assignment_id' => 'ra-prov-02',
+                    'organization_id' => 'ORG-001',
+                    'organization_is_active' => true,
+                    'membership_is_active' => false,
+                    'authz_version' => 1,
+                ],
+            ], 200),
+        ]);
+
+        $response = $this->getJson('/api/v1/order-jasa/provider/orders', [
+            'Authorization' => 'Bearer servio_prov_inactive_member',
+            'Accept' => 'application/json',
+        ]);
+
+        $response->assertStatus(403)
+            ->assertJsonPath('error.code', 'ORDER_JASA_PROVIDER_MEMBERSHIP_INACTIVE');
+    }
+
+    public function test_active_provider_org_and_membership_propagate_accurately(): void
+    {
+        Http::fake([
+            '*/internal/v1/auth/sessions/introspect' => Http::response([
+                'success' => true,
+                'code' => 'IDENTITY_SESSION_ACTIVE',
+                'data' => [
+                    'active' => true,
+                    'user_id' => 'PROV_JASA_BEARER_03',
+                    'name' => 'Provider Aktif',
+                    'role_code' => 'PROVIDER',
+                    'role_assignment_id' => 'ra-prov-03',
+                    'organization_id' => 'ORG-001',
+                    'organization_is_active' => true,
+                    'membership_is_active' => true,
+                    'authz_version' => 1,
+                ],
+            ], 200),
+        ]);
+
+        $response = $this->getJson('/api/v1/order-jasa/provider/orders', [
+            'Authorization' => 'Bearer servio_prov_active',
+            'Accept' => 'application/json',
+        ]);
+
+        $response->assertStatus(200);
+    }
 }

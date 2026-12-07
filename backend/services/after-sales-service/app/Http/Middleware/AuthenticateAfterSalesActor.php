@@ -136,16 +136,24 @@ class AuthenticateAfterSalesActor
                         $resolvedOrgType = 'PROVIDER';
                     }
 
+                    $organizationId = !empty($sessionData['organization_id']) ? (string) $sessionData['organization_id'] : null;
+                    $orgIsActive = array_key_exists('organization_is_active', $sessionData) && $sessionData['organization_is_active'] !== null
+                        ? filter_var($sessionData['organization_is_active'], FILTER_VALIDATE_BOOLEAN)
+                        : ($organizationId !== null);
+                    $membershipIsActive = array_key_exists('membership_is_active', $sessionData) && $sessionData['membership_is_active'] !== null
+                        ? filter_var($sessionData['membership_is_active'], FILTER_VALIDATE_BOOLEAN)
+                        : ($organizationId !== null);
+
                     $actor = new AuthenticatedActor(
                         id: (string) $sessionData['user_id'],
                         role: $roleUpper,
-                        organizationId: !empty($sessionData['organization_id']) ? (string) $sessionData['organization_id'] : null,
+                        organizationId: $organizationId,
                         organizationType: $resolvedOrgType,
                         roleAssignmentId: !empty($sessionData['role_assignment_id']) ? (string) $sessionData['role_assignment_id'] : null,
                         authzVersion: (int) ($sessionData['authz_version'] ?? 1),
                         isGuest: false,
-                        organizationIsActive: true,
-                        membershipIsActive: true,
+                        organizationIsActive: $orgIsActive,
+                        membershipIsActive: $membershipIsActive,
                     );
                 }
             }

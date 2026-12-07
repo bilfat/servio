@@ -125,4 +125,92 @@ class BearerAuthIntrospectionTest extends TestCase
 
         Http::assertNothingSent();
     }
+
+    public function test_inactive_organization_in_introspection_blocks_merchant(): void
+    {
+        Http::fake([
+            '*/internal/v1/auth/sessions/introspect' => Http::response([
+                'success' => true,
+                'code' => 'IDENTITY_SESSION_ACTIVE',
+                'data' => [
+                    'active' => true,
+                    'user_id' => 'MERCH_BEARER_01',
+                    'name' => 'Merchant Nonaktif Org',
+                    'role_code' => 'MERCHANT',
+                    'role_assignment_id' => 'ra-merch-01',
+                    'organization_id' => 'ORG_STORE_INACTIVE',
+                    'organization_is_active' => false,
+                    'membership_is_active' => true,
+                    'authz_version' => 1,
+                ],
+            ], 200),
+        ]);
+
+        $response = $this->getJson('/api/v1/order-barang/merchant/orders', [
+            'Authorization' => 'Bearer servio_merch_inactive_org',
+            'Accept' => 'application/json',
+        ]);
+
+        $response->assertStatus(403)
+            ->assertJsonPath('error.code', 'ORDER_MERCHANT_ORG_INACTIVE');
+    }
+
+    public function test_inactive_membership_in_introspection_blocks_merchant(): void
+    {
+        Http::fake([
+            '*/internal/v1/auth/sessions/introspect' => Http::response([
+                'success' => true,
+                'code' => 'IDENTITY_SESSION_ACTIVE',
+                'data' => [
+                    'active' => true,
+                    'user_id' => 'MERCH_BEARER_02',
+                    'name' => 'Merchant Nonaktif Member',
+                    'role_code' => 'MERCHANT',
+                    'role_assignment_id' => 'ra-merch-02',
+                    'organization_id' => 'ORG_STORE_A',
+                    'organization_is_active' => true,
+                    'membership_is_active' => false,
+                    'authz_version' => 1,
+                ],
+            ], 200),
+        ]);
+
+        $response = $this->getJson('/api/v1/order-barang/merchant/orders', [
+            'Authorization' => 'Bearer servio_merch_inactive_member',
+            'Accept' => 'application/json',
+        ]);
+
+        $response->assertStatus(403)
+            ->assertJsonPath('error.code', 'ORDER_MERCHANT_MEMBERSHIP_INACTIVE');
+    }
+
+    public function test_active_merchant_org_and_membership_propagate_accurately(): void
+    {
+        $this->createOrderFor('CUST_FOR_MERCH_01', 'ORG_STORE_ACTIVE');
+
+        Http::fake([
+            '*/internal/v1/auth/sessions/introspect' => Http::response([
+                'success' => true,
+                'code' => 'IDENTITY_SESSION_ACTIVE',
+                'data' => [
+                    'active' => true,
+                    'user_id' => 'MERCH_BEARER_03',
+                    'name' => 'Merchant Aktif',
+                    'role_code' => 'MERCHANT',
+                    'role_assignment_id' => 'ra-merch-03',
+                    'organization_id' => 'ORG_STORE_ACTIVE',
+                    'organization_is_active' => true,
+                    'membership_is_active' => true,
+                    'authz_version' => 1,
+                ],
+            ], 200),
+        ]);
+
+        $response = $this->getJson('/api/v1/order-barang/merchant/orders', [
+            'Authorization' => 'Bearer servio_merch_active',
+            'Accept' => 'application/json',
+        ]);
+
+        $response->assertStatus(200);
+    }
 }

@@ -968,6 +968,7 @@ export function UniversalChatView({
           headers: {
             "Content-Type": "application/json",
             "X-Actor-User-Id": actor.id,
+            "X-Actor-Role": actor.role,
           },
           body: JSON.stringify({ status: "read", message_ids: [data.id] }),
         }).catch(() => {});
@@ -1157,11 +1158,19 @@ export function UniversalChatView({
 
       const res = await fetch("/api/v1/chat/upload-media", {
         method: "POST",
+        headers: {
+          "X-Actor-User-Id": actor.id,
+          "X-Actor-Role": actor.role,
+          "X-Actor-Name": actor.name,
+        },
         body: formData,
       });
 
-      const resData = await res.json();
-      const uploadedUrl = resData?.data?.url || previewUrl;
+      const resData = await res.json().catch(() => null);
+      if (!res.ok) {
+        console.warn("Chat media upload warning:", res.status, resData);
+      }
+      const uploadedUrl = res.ok && resData?.data?.url ? resData.data.url : previewUrl;
 
       // Send media message to chat room
       const msgRes = await fetch(`/api/v1/chat/conversations/${activeChatId}/messages`, {

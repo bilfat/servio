@@ -343,15 +343,7 @@ const nextConfig: NextConfig = {
         source: "/api/v1/order-jasa",
         destination: "http://127.0.0.1:8007/api/v1/order-jasa",
       },
-      // Chat Service (Port 8009)
-      {
-        source: "/api/v1/chat/:path*",
-        destination: "http://127.0.0.1:8009/api/v1/chat/:path*",
-      },
-      {
-        source: "/api/v1/chat",
-        destination: "http://127.0.0.1:8009/api/v1/chat",
-      },
+      // Chat Service Media Storage (Port 8009; /api/v1/chat/* is proxied via BFF route handler)
       {
         source: "/storage/chat-media/:path*",
         destination: "http://127.0.0.1:8009/storage/chat-media/:path*",

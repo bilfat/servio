@@ -25,23 +25,37 @@ class AuthenticateChatActor
         $expectedGatewayKey = config('services.gateway.key') ?: config('after_sales.gateway_key');
         $providedGatewayKey = $request->header('X-Gateway-Key');
 
-        // 1. Existing web / gateway actor header path
-        if ($userId !== null && $userId !== '') {
-            if ($providedGatewayKey !== null && !empty($expectedGatewayKey) && !hash_equals((string) $expectedGatewayKey, (string) $providedGatewayKey)) {
+        // 1. Trusted gateway / BFF actor header path (strictly requires valid X-Gateway-Key)
+        if ($userId !== null || $role !== null) {
+            if (app()->environment('production') && !empty($providedGatewayKey) && str_starts_with((string) $providedGatewayKey, 'test_')) {
                 return ApiResponse::error(
                     'CHAT_UNTRUSTED_GATEWAY_CONTEXT',
-                    'Konteks aktor ditolak. Header gateway tidak valid.',
+                    'Kunci gateway pengujian dilarang di lingkungan produksi.',
                     403
                 );
             }
 
-            $actor = [
-                'id' => (string) $userId,
-                'role' => strtoupper((string) ($role ?: 'CUSTOMER')),
-                'name' => $request->header('X-Actor-Name') ?: 'User',
-                'avatar' => $request->header('X-Actor-Avatar') ?: null,
-                'organization_id' => $request->header('X-Actor-Org-Id') ?: $request->header('X-Org-Id') ?: null,
-            ];
+            $isGatewayTrusted = !empty($expectedGatewayKey)
+                && !empty($providedGatewayKey)
+                && hash_equals((string) $expectedGatewayKey, (string) $providedGatewayKey);
+
+            if (!$isGatewayTrusted) {
+                return ApiResponse::error(
+                    'CHAT_UNTRUSTED_GATEWAY_CONTEXT',
+                    'Konteks aktor ditolak. Header gateway tidak valid atau tidak disediakan.',
+                    403
+                );
+            }
+
+            if ($userId !== null && $userId !== '') {
+                $actor = [
+                    'id' => (string) $userId,
+                    'role' => strtoupper((string) ($role ?: 'CUSTOMER')),
+                    'name' => $request->header('X-Actor-Name') ?: 'User',
+                    'avatar' => $request->header('X-Actor-Avatar') ?: null,
+                    'organization_id' => $request->header('X-Actor-Org-Id') ?: $request->header('X-Org-Id') ?: null,
+                ];
+            }
         }
 
         // 2. Mobile / direct client fallback: Inspect Bearer token via Identity Service
