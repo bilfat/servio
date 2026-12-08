@@ -64,3 +64,5 @@ backend/**/storage/framework/cache/data/
 # Private uploads and test artifacts
 backend/**/storage/app/private/
 backend/**/storage/framework/testing/
+
+/scratch/
